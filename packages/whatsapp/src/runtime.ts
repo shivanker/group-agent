@@ -1,6 +1,5 @@
 import {
   DEFAULT_CONNECTION_CONFIG,
-  WAMessageStubType,
   type UserFacingSocketConfig,
   type WASocket,
   type WAMessage,
@@ -9,7 +8,8 @@ import {
 import qr from 'qrcode-terminal';
 import { type ChatEvent } from '../../../src/shared/event.ts';
 import { GateAgent, mediaHost, socketHost } from './gate.ts';
-import { normalize, deletion, type MediaRef } from './normalize.ts';
+import { onOriginals, decryptEdit } from './mutations.ts';
+import { normalize, envelope, deletion, type MediaRef } from './normalize.ts';
 import { openState, authentication, messages } from './state.ts';
 
 export type Options = {
@@ -20,7 +20,10 @@ export type Options = {
   deliver: (event: ChatEvent) => Promise<void>;
   pairing: boolean;
 };
-type Socket = Pick<WASocket, 'ev' | 'connect' | 'destroy' | 'sendMessage' | 'status'>;
+type Socket = Pick<
+  WASocket,
+  'messageSecretStore' | 'ev' | 'connect' | 'destroy' | 'sendMessage' | 'status'
+>;
 type Download = typeof downloadContentFromMessage;
 
 // Only normalized events are retried. A core ack can get lost, so the event
@@ -152,26 +155,20 @@ export function run(
       const incoming = normalize(groupId, auth.creds.me, frame, origin);
       if (incoming && queue.accept(incoming)) outbox.wake();
     }
-    socket.ev.on('messages.upsert', ({ type, messages, requestId }) => {
-      const origin = type === 'notify' && !requestId ? 'live' : 'history';
-      for (const frame of messages) receive(frame, origin);
-    });
-    socket.ev.on('messages.update', (updates) => {
-      for (const { key, update } of updates) {
-        if (key.remoteJid !== groupId) continue;
-        if (update.messageStubType === WAMessageStubType.REVOKE || update.message?.editedMessage) {
-          // update.key on a revoke identifies the action, not the target.
-          receive(
-            {
-              key,
-              message: update.message,
-              messageTimestamp: update.messageTimestamp,
-              messageStubType: update.messageStubType,
-            },
-            'live',
-          );
-        }
-      }
+    const alternate = async (jid: string) => (closed ? null : queue.alternate(jid));
+    onOriginals(socket.ev, groupId, (frame, origin) => {
+      if (closed || !auth.creds.me) return;
+      if (!envelope(frame)?.secretEncryptedMessage) return receive(frame, origin);
+      void decryptEdit(groupId, auth.creds.me, frame, {
+        getParent: (key) => socket.messageSecretStore.get(key),
+        lidMapping: { getLIDForPN: alternate, getPNForLID: alternate },
+      })
+        .then((message) => {
+          if (message) receive({ ...frame, message }, origin);
+        })
+        .catch(() => {
+          if (!closed) console.error('Could not process encrypted WhatsApp edit.');
+        });
     });
     socket.ev.on('messages.delete', (event) => {
       if (closed) return;

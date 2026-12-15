@@ -94,7 +94,17 @@ test('outbox, deduplication, capability consumption and revocation survive resta
   const edit = normalize(
     group,
     me,
-    { ...frame, messageTimestamp: 12, message: { editedMessage: { message: frame.message } } },
+    {
+      ...frame,
+      messageTimestamp: 12,
+      message: {
+        protocolMessage: {
+          type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
+          key,
+          editedMessage: frame.message,
+        },
+      },
+    },
     'live',
   )!;
   assert.ok(restored.accept(edit));

@@ -41,7 +41,15 @@ function unwrap(message?: WAMessageContent | null) {
   // statuses, view-once content and ordinary live messages.
   for (let i = 0; message && i < 5; i++) {
     // Do not convert disappearing messages into permanent group memory.
-    if (message.ephemeralMessage) return;
+    if (
+      message.ephemeralMessage ||
+      message.viewOnceMessage ||
+      message.viewOnceMessageV2 ||
+      message.viewOnceMessageV2Extension ||
+      message.groupStatusMessage ||
+      message.groupStatusMessageV2
+    )
+      return;
     const wrapper = message.documentWithCaptionMessage;
     if (!wrapper) break;
     message = wrapper.message;
@@ -87,6 +95,25 @@ function content(message: WAMessageContent) {
   return { text, context, media, mime };
 }
 
+export function inScope(groupId: string, frame: WAMessage) {
+  return (
+    frame.key?.remoteJid === groupId &&
+    !frame.isGroupStatus &&
+    !frame.statusKind &&
+    !frame.key.isViewOnce &&
+    !frame.commentMetadata
+  );
+}
+
+export function envelope(frame: WAMessage) {
+  const message = unwrap(frame.message);
+  if (!message?.editedMessage) return message;
+  // A legitimate wrapper contains the protocol action (including the target).
+  // A flattened update with just a replacement body has lost that evidence.
+  const inner = unwrap(message.editedMessage.message);
+  if (inner?.protocolMessage || inner?.secretEncryptedMessage) return inner;
+}
+
 const protocol = proto.Message.ProtocolMessage.Type;
 export function normalize(
   groupId: string,
@@ -95,15 +122,7 @@ export function normalize(
   origin: 'live' | 'history',
 ): Incoming | undefined {
   const key = frame.key;
-  if (
-    key?.remoteJid !== groupId ||
-    !me ||
-    frame.isGroupStatus ||
-    frame.statusKind ||
-    key.isViewOnce ||
-    frame.commentMetadata
-  )
-    return;
+  if (!me || !inScope(groupId, frame)) return;
   const self = new Set(
     [user(me.id), user(me.lid), user(me.phoneNumber)].filter((x) => x !== undefined),
   );
@@ -113,17 +132,13 @@ export function normalize(
   const alternate = primary && user(key.participantAlt);
   const fromMe =
     !!key.fromMe || self.has(senderId ?? '') || self.has(user(key.participantAlt) ?? '');
-  let message = unwrap(frame.message);
+  let message = envelope(frame);
   let messageId = key.id;
   let timestamp = Number(frame.messageTimestamp) * 1000;
   let kind: ChatEvent['kind'] = 'message';
   let targetAuthor: string | undefined;
   if (frame.messageStubType === WAMessageStubType.REVOKE) kind = 'delete';
   else {
-    if (message?.editedMessage) {
-      kind = 'edit';
-      message = unwrap(message.editedMessage.message);
-    }
     const action = message?.protocolMessage;
     if (action) {
       if (action.key?.remoteJid && action.key.remoteJid !== groupId) return;
@@ -142,6 +157,7 @@ export function normalize(
   if (!messageId || (!senderId && kind !== 'delete')) return;
   if (kind === 'delete' && !timestamp) timestamp = Date.now();
   const body = kind !== 'delete' && message ? content(message) : undefined;
+  if (kind === 'edit' && !body) return;
   if (kind === 'message' && !body?.text && !body?.media) return;
   const ctx = body?.context;
   const mentions = (ctx?.mentionedJid ?? []).map(user).filter((x) => x !== undefined);
@@ -159,8 +175,7 @@ export function normalize(
     ctx?.businessMessageForwardInfo ||
     ctx?.forwardedAiBotMessageInfo
   );
-  // Baileys also emits the protocol edit as messages.update with seconds
-  // precision. Give both representations the same deterministic event ID.
+  // Keep the existing seconds-based revision IDs stable across upgrades.
   const revision =
     kind === 'edit'
       ? [Math.floor(timestamp / 1000), body?.text, body?.media?.key, mentions, quotedId, forwarded]

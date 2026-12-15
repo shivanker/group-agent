@@ -31,8 +31,9 @@ Keep `<dataDir>/whatsapp/state.sqlite` private. The adapter takes an exclusive
 SQLite lock and restricts the directory to mode 0700 and database to 0600.
 The database is **not encrypted**. Protect the volume and backups, and keep
 them out of source control. It contains account and Signal keys, group message
-secrets, media references, revision markers and pending deliveries. A different
-group cannot reopen it. Run only one instance per deployment.
+secrets, participant addresses and aliases, media references, revision markers
+and pending deliveries. A different group cannot reopen it. Run only one
+instance per deployment.
 
 ## Scope and delivery
 
@@ -49,6 +50,23 @@ group cannot reopen it. Run only one instance per deployment.
   since this depends on the metadata WhatsApp delivers.
   Offline appends and phone recovery messages are marked as history and stay
   silent. There is no subscription to bulk history events.
+- Learn phone and linked ID pairs only from the participant and alternate
+  participant on accepted group messages. Keep the first known sender ID
+  (prefer a linked ID when both arrive together) and use it for later sender
+  and mention IDs. Quotes use the original participant address. Conflicting
+  pairs are rejected. Without a verified pair the two addresses stay separate.
+- Apply protocol edits only when the stored original author matches the editor
+  and any named target participant. This skips edits received before the original
+  and edits to older database rows with no saved author. Admin revokes can name
+  the original author as target while a different participant sends the action.
+  The adapter relies on WhatsApp to enforce admin privileges.
+- Baileys 7.2.3 can merge a secondary update into a buffered message and
+  discard the target chat, status flags and origin. The adapter wraps the
+  socket's event emitter to capture the original upsert before that merge.
+  It ignores standalone updates and authenticates encrypted message edits
+  directly with the Baileys helper and local group secrets. Missing secrets
+  prevent decryption. Baileys still manages its own secret store and can
+  normalize addon keys before the adapter sees them.
 - Commit each accepted revision and its capabilities with an outbox entry.
   Failed deliveries retry in order with exponential backoff from one second
   to one minute. The callback must resolve only after durable core acceptance

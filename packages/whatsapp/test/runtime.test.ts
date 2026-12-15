@@ -7,6 +7,11 @@ import test, { type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import {
   makeEventBuffer,
+  makeWASocket,
+  MessageSecretStore,
+  messageSecretCrypto,
+  proto,
+  SECRET_ENC_TYPE,
   WAMessageStubType,
   type UserFacingSocketConfig,
   type WASocket,
@@ -72,6 +77,7 @@ function setup(t: TestContext, paired = true) {
         ev = makeEventBuffer(c.logger!);
         return {
           ev,
+          messageSecretStore: new MessageSecretStore(c.auth.keys, () => c.auth.creds.me?.id),
           status: 'open',
           connect: async () => {},
           destroy: async () => ev.destroy(),
@@ -154,6 +160,9 @@ test('socket drops unrelated data and distinguishes offline, live and buffered m
       },
     },
   ]);
+  // Neither unmatched secondary update above can mutate the original.
+  await setImmediate();
+  assert.equal(events.length, 3);
   ev.emit('messages.delete', { keys: [key] });
   await setImmediate();
   assert.deepEqual(
@@ -162,11 +171,9 @@ test('socket drops unrelated data and distinguishes offline, live and buffered m
       ['message', 'id1', 'live', true],
       ['message', 'id2', 'history', false],
       ['message', 'id3', 'history', false],
-      ['edit', 'id1', 'live', false],
       ['delete', 'id1', 'live', false],
     ],
   );
-  assert.equal(events[3]?.text, 'changed');
   await assert.rejects(api.reply(events[0]!.replyHandle!, 'late'));
   assert.ok(!JSON.stringify(events).includes('private'));
   await api.close();
@@ -294,4 +301,229 @@ test('pairing announces success once, after the authenticated restart and creden
     if (original) Object.defineProperty(process.stdout, 'isTTY', original);
     else Reflect.deleteProperty(process.stdout, 'isTTY');
   }
+});
+
+// Exercise Socket/chats, process-message, the secret store and the real event
+// buffer. Never call the real connect or send methods.
+function offline(t: TestContext) {
+  const { options, events } = setup(t);
+  let socket!: WASocket;
+  const api = run(
+    options,
+    (config) => {
+      assert.equal(config.autoConnect, false);
+      socket = makeWASocket(config);
+      return {
+        ev: socket.ev,
+        messageSecretStore: socket.messageSecretStore,
+        status: 'closed',
+        connect: async () => {},
+        sendMessage: async () => {
+          throw Error('unexpected send');
+        },
+        destroy: socket.destroy,
+      };
+    },
+    async () => {
+      throw Error('unexpected download');
+    },
+  );
+  t.after(() => api.close());
+  async function flush() {
+    socket.ev.flush();
+    await setImmediate();
+  }
+  return { socket, events, flush };
+}
+
+const protocol = proto.Message.ProtocolMessage.Type;
+function mutation(id: string, revoke = false, remoteJid = groupId): WAMessage {
+  const action = {
+    key: { ...key, remoteJid },
+    type: revoke ? protocol.REVOKE : protocol.MESSAGE_EDIT,
+    ...(!revoke && { editedMessage: { conversation: id }, timestampMs: 101123 }),
+  };
+  return {
+    key: { ...key, id },
+    messageTimestamp: 101,
+    message: revoke
+      ? { protocolMessage: action }
+      : { editedMessage: { message: { protocolMessage: action } } },
+  };
+}
+
+test('real secondary updates cannot reintroduce rejected edits or revokes', async (t) => {
+  const { socket, events, flush } = offline(t);
+  await socket.upsertMessage({ ...frame }, 'notify');
+  await flush();
+  const targets: string[] = [];
+  socket.ev.on('messages.update', (updates) => {
+    for (const { key } of updates) targets.push(key.remoteJid + '/' + key.id);
+  });
+  const rejected = [
+    mutation('foreign', false, '999@g.us'),
+    mutation('foreign-revoke', true, '999@g.us'),
+    { ...mutation('status'), isGroupStatus: true },
+    { ...mutation('status-revoke', true), statusKind: 'group' as const },
+    {
+      ...mutation('different-author'),
+      key: { ...key, participant: '22@lid', id: 'different-author' },
+    },
+    {
+      ...mutation('disappearing'),
+      message: { ephemeralMessage: { message: mutation('private').message } },
+    },
+  ];
+  for (const action of rejected) {
+    await socket.upsertMessage(action, 'notify');
+    await flush();
+  }
+  assert.deepEqual(
+    targets,
+    rejected.map(() => groupId + '/' + key.id),
+  );
+  assert.deepEqual(
+    events.map((e) => e.text),
+    ['test'],
+  );
+  await socket.upsertMessage(mutation('accepted'), 'append');
+  await flush();
+  await socket.upsertMessage(
+    {
+      ...mutation('admin', true),
+      key: { ...key, id: 'admin', participant: '22@lid' },
+    },
+    'notify',
+  );
+  await flush();
+  assert.deepEqual(
+    events.map((e) => [e.kind, e.messageId, e.origin, e.senderId, e.text]),
+    [
+      ['message', key.id, 'live', key.participant, 'test'],
+      ['edit', key.id, 'history', key.participant, 'accepted'],
+      ['delete', key.id, 'live', '22@lid', ''],
+    ],
+  );
+  assert.equal(events[1]?.timestamp, 101123);
+});
+
+test('the real buffer can overwrite the original body or key before flush', async (t) => {
+  for (const revoke of [true, false]) {
+    const { socket, events, flush } = offline(t);
+    const original = { ...frame };
+    await socket.upsertMessage(original, 'notify');
+    await socket.upsertMessage(mutation('foreign', revoke, '999@g.us'), 'notify');
+    await flush();
+    if (revoke) assert.equal(original.key.id, 'foreign');
+    else assert.equal(original.message?.editedMessage?.message?.conversation, 'foreign');
+    assert.deepEqual(
+      events.map((e) => [e.kind, e.messageId, e.text]),
+      [['message', key.id, 'test']],
+    );
+  }
+});
+
+const secret = Buffer.alloc(32, 17);
+function encryptedEdit(id: string, time: number, remoteJid = groupId): WAMessage {
+  const encIv = Buffer.alloc(12, time);
+  const plaintext = proto.Message.encode({
+    protocolMessage: {
+      type: protocol.MESSAGE_EDIT,
+      key: { ...key, remoteJid },
+      editedMessage: { conversation: 'https://example.org/' + id },
+      timestampMs: time * 1000 + 123,
+    },
+  }).finish();
+  const encPayload = messageSecretCrypto.encryptAddon(
+    plaintext,
+    secret,
+    encIv,
+    key.id,
+    { originalSender: key.participant, addonSender: key.participant },
+    'Message Edit',
+  );
+  return {
+    key: { ...key, id },
+    messageTimestamp: time,
+    message: {
+      secretEncryptedMessage: {
+        targetMessageKey: key,
+        secretEncType: SECRET_ENC_TYPE.MESSAGE_EDIT,
+        encIv,
+        encPayload,
+      },
+    },
+  };
+}
+
+test('encrypted edit origin and scope follow the authenticated envelope across buffer flushes', async (t) => {
+  const { socket, events, flush } = offline(t);
+  const derived: string[] = [];
+  socket.ev.on('messages.update', (updates) => {
+    for (const { update } of updates)
+      derived.push(update.message?.editedMessage?.message?.conversation ?? '');
+  });
+  await socket.upsertMessage(
+    {
+      ...frame,
+      message: { ...frame.message, messageContextInfo: { messageSecret: secret } },
+    },
+    'notify',
+  );
+  await flush();
+  await socket.upsertMessage(encryptedEdit('offline', 101), 'append');
+  await socket.upsertMessage({ ...encryptedEdit('status', 102), isGroupStatus: true }, 'notify');
+  await flush();
+  // The event buffer collapsed two edits to one, losing origin and flags.
+  assert.deepEqual(derived, ['https://example.org/status']);
+  await socket.upsertMessage(encryptedEdit('foreign', 103, '999@g.us'), 'notify');
+  await flush();
+  assert.equal(derived.at(-1), 'https://example.org/foreign');
+  socket.ev.emit('messages.upsert', {
+    type: 'notify',
+    requestId: 'phone',
+    messages: [encryptedEdit('recovery', 104)],
+  });
+  await flush();
+  await socket.upsertMessage(encryptedEdit('online', 105), 'notify');
+  await flush();
+  assert.deepEqual(
+    events.map((e) => [e.kind, e.origin, e.text, e.timestamp]),
+    [
+      ['message', 'live', 'test', 99000],
+      ['edit', 'history', 'https://example.org/offline', 101123],
+      ['edit', 'history', 'https://example.org/recovery', 104123],
+      ['edit', 'live', 'https://example.org/online', 105123],
+    ],
+  );
+});
+
+test('local group aliases resolve an encrypted edit after a PN to LID switch', async (t) => {
+  const { socket, events, flush } = offline(t);
+  const pn = '414@s.whatsapp.net';
+  await socket.upsertMessage(
+    {
+      ...frame,
+      key: { ...key, participant: pn, participantAlt: key.participant },
+      message: { ...frame.message, messageContextInfo: { messageSecret: secret } },
+    },
+    'notify',
+  );
+  await flush();
+  // No account directory or alternate on the edit. The parent secret lives
+  // under the PN, while both encrypted authors and the target are now LIDs.
+  await socket.upsertMessage(encryptedEdit('changed', 110), 'notify');
+  await flush();
+  const damaged = encryptedEdit('tampered', 111);
+  const payload = damaged.message!.secretEncryptedMessage!.encPayload!;
+  payload[0] = payload[0]! ^ 1;
+  await socket.upsertMessage(damaged, 'notify');
+  await flush();
+  assert.deepEqual(
+    events.map((e) => [e.kind, e.senderId, e.text]),
+    [
+      ['message', key.participant, 'test'],
+      ['edit', key.participant, 'https://example.org/changed'],
+    ],
+  );
 });

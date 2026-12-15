@@ -79,7 +79,6 @@ test('only structured direct tags on live incoming content qualify', () => {
     { ...tag(), key: { ...key, participantAlt: me.id } },
     { ...tag(), key: { ...key, participant: me.lid } },
     { ...base, message: { conversation: '@44 @77' } },
-    { ...base, message: { editedMessage: { message: tag().message } } },
   ]) {
     const event = live(frame)!;
     assert.equal(event.replyHandle, undefined);
@@ -87,7 +86,7 @@ test('only structured direct tags on live incoming content qualify', () => {
   assert.equal(normalize(group, me, tag(), 'history')?.event.replyHandle, undefined);
 });
 
-test('protocol and buffered edits/revokes address the original and deduplicate', () => {
+test('protocol actions keep their target and flattened edits lack evidence', () => {
   const action = {
     type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
     key,
@@ -101,9 +100,17 @@ test('protocol and buffered edits/revokes address the original and deduplicate',
   assert.equal(edit.timestamp, 102123);
   assert.equal(edit.replyHandle, undefined);
   assert.equal(
-    edit.eventId,
-    live({ ...base, messageTimestamp: 102, message: { editedMessage: { message: tag().message } } })
+    live({
+      ...base,
+      messageTimestamp: 102,
+      message: { editedMessage: { message: tag().message } },
+    }),
+    undefined,
+  );
+  assert.equal(
+    live({ ...outer, message: { editedMessage: { message: { protocolMessage: action } } } })
       ?.eventId,
+    edit.eventId,
   );
   assert.equal(
     live({
@@ -166,4 +173,29 @@ test('view-once text and disappearing content cannot become tag or memory events
     live({ ...base, message: { ephemeralMessage: { message: original.message } } }),
     undefined,
   );
+});
+
+test('a valid protocol target does not override replacement privacy flags', () => {
+  for (const editedMessage of [
+    { viewOnceMessageV2: { message: tag().message } },
+    { extendedTextMessage: { text: 'private', viewOnce: true } },
+    { ephemeralMessage: { message: tag().message } },
+    tag({ expiration: 3600 }).message,
+    tag({ isGroupStatus: true }).message,
+  ]) {
+    assert.equal(
+      live({
+        ...base,
+        key: { ...key, id: 'edit' },
+        message: {
+          protocolMessage: {
+            key,
+            type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
+            editedMessage,
+          },
+        },
+      }),
+      undefined,
+    );
+  }
 });
