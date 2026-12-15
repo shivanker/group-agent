@@ -1,0 +1,83 @@
+import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import type { Post } from '../shared/provenance.ts';
+import { Denied } from './audit.ts';
+
+function hash(text: string) {
+  return createHash('sha256').update(text).digest('hex');
+}
+
+// Only digests go on disk. The ledger is private to the gate, separate from
+// the read-only audit volume. The original URL including query must match.
+export class Sources {
+  readonly #db: DatabaseSync;
+  readonly #groupId: string;
+  constructor(path: string, groupId: string) {
+    this.#groupId = groupId;
+    const db = (this.#db = new DatabaseSync(path));
+    db.exec(`
+    CREATE TABLE IF NOT EXISTS identity (id INTEGER PRIMARY KEY CHECK(id=1),groupKey TEXT) STRICT;
+    CREATE TABLE IF NOT EXISTS revisions (source TEXT PRIMARY KEY,kind TEXT,event TEXT,time INTEGER) STRICT;
+    CREATE TABLE IF NOT EXISTS grants (source TEXT,url TEXT,PRIMARY KEY(source,url)) STRICT;
+    CREATE INDEX IF NOT EXISTS by_url ON grants(url);
+    CREATE TABLE IF NOT EXISTS searches(time INTEGER NOT NULL) STRICT;
+   `);
+    db.prepare('INSERT OR IGNORE INTO identity VALUES (1,?)').run(hash(groupId));
+    if (db.prepare('SELECT groupKey FROM identity').get()?.groupKey !== hash(groupId)) {
+      db.close();
+      throw new Error('Gate belongs to another group');
+    }
+  }
+  post(post: Post) {
+    if (post.groupId !== this.#groupId) throw new Denied('not authorized');
+    const db = this.#db;
+    const source = 'member ' + hash(post.messageId);
+    const old = db.prepare('SELECT * FROM revisions WHERE source=?').get(source);
+    // Keep head selection in step with the revision store, including deletes
+    // arriving ahead of originals. Only edit IDs are needed to break ties.
+    if (
+      old &&
+      (old.kind === 'delete' ||
+        post.kind === 'message' ||
+        (post.kind === 'edit' &&
+          old.kind === 'edit' &&
+          (post.timestamp < Number(old.time) ||
+            (post.timestamp === old.time && post.eventId <= String(old.event)))))
+    )
+      return;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare('INSERT OR REPLACE INTO revisions VALUES(?,?,?,?)').run(
+        source,
+        post.kind,
+        post.kind === 'edit' ? post.eventId : '',
+        post.timestamp,
+      );
+      db.prepare('DELETE FROM grants WHERE source=?').run(source);
+      if (post.kind !== 'delete') for (const url of post.urls) this.#grant(source, url);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  #grant(source: string, url: string) {
+    this.#db.prepare('INSERT OR IGNORE INTO grants VALUES(?,?)').run(source, hash(url));
+  }
+  searched(trace: string, url: string) {
+    this.#grant('search ' + trace, url);
+  }
+  find(url: string): string | undefined {
+    const row = this.#db.prepare('SELECT source FROM grants WHERE url=? LIMIT 1').get(hash(url));
+    return row ? String(row.source).slice(0, 39) : undefined;
+  }
+  takeSearch(now = Date.now()) {
+    this.#db.prepare('DELETE FROM searches WHERE time<=?').run(now - 60_000);
+    if (Number(this.#db.prepare('SELECT count(*) AS n FROM searches').get()?.n) >= 5)
+      throw new Denied('rate limited');
+    this.#db.prepare('INSERT INTO searches VALUES(?)').run(now);
+  }
+  close() {
+    this.#db.close();
+  }
+}
