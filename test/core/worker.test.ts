@@ -16,6 +16,34 @@ function collector() {
   return { adapter, replies };
 }
 
+test('a signed link with ambiguous punctuation stays out of embeddings, prompts and citations', async (t) => {
+  const memory = memoryFor(t, { embeddings: true });
+  const { adapter, replies } = collector();
+  const inputs: string[] = [];
+  const gate = fakeGate({
+    embed: async (text) => {
+      inputs.push(text);
+      return [1, 0];
+    },
+    complete: async ({ prompt }) => {
+      inputs.push(prompt);
+      return '{"action":"answer","text":"Monday","sources":["m2"]}';
+    },
+  });
+  const options = { memory, features, adapter, gate: () => gate };
+  memory.ingest(message(1, 'Schedule https://example.org/Q4–report.pdf?sig=CANARY due Monday'));
+  assert.equal(memory.get('message-1')!.pending, 0);
+  await runNext(options, 'background');
+  memory.ingest(question(2, 'When?', { quotedId: 'message-1' }));
+  await runNext(options, 'reply');
+  assert.equal(inputs.length, 2);
+  assert.equal(replies.length, 1);
+  for (const text of [...inputs, ...replies]) {
+    assert.doesNotMatch(text, /CANARY|example\.org|Q4|report\.pdf|sig=/);
+    assert.match(text, /Schedule \[link\] due Monday/);
+  }
+});
+
 test('an edit invalidates an in-flight reply and only its replacement can be sent', async (t) => {
   const memory = memoryFor(t);
   const { adapter, replies } = collector();

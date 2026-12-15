@@ -45,6 +45,30 @@ test('edited grants are durable, scoped and revoked without storing signed URLs'
   assert.equal(readFileSync(filename).includes('signature'), false);
 });
 
+test('a grant for a hostname never approves a longer token in the final reply', async (t) => {
+  const sources = new Sources(':memory:', post.groupId);
+  const audit = new Audit(':memory:', 2);
+  t.after(() => {
+    sources.close();
+    audit.close();
+  });
+  const policy = { audit, sources, search: false, pages: true };
+  const origin = 'https://example.org';
+  sources.post({ ...post, urls: [origin] });
+  const checked: string[] = [];
+  const resolve = async (url: URL) => {
+    checked.push(url.hostname);
+    return '93.184.216.34';
+  };
+  await assert.rejects(
+    checkReply(policy, newTrace(), origin + '%2Eexample%2Eorg', resolve),
+    /disallowed reply URL/,
+  );
+  assert.deepEqual(checked, []);
+  await checkReply(policy, newTrace(), `See (${origin}).`, resolve);
+  assert.deepEqual(checked, ['example.org']);
+});
+
 test('redirects require their own exact source, even when the first URL is trusted', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'redirects-'));
   const file = join(dir, 'audit.sqlite');

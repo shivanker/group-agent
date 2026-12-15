@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { citationSnippet, postedUrls, replyUrls } from '../../src/shared/links.ts';
+import { citationSnippet, maskLinks, postedUrls, replyUrls } from '../../src/shared/links.ts';
 
 const link = 'https://example.org/a?token=x&view=1#foo';
 
@@ -54,6 +54,32 @@ test('disguised or hidden links are rejected in any reading', () => {
 test('postedUrls keeps exact literal grants', () => {
   assert.deepEqual(postedUrls(`(${link}) ${link}. example.org`), [link]);
   assert.deepEqual(postedUrls('ftp://example.org mailto:a@example.org'), []);
+});
+
+test('a partial link cannot grant a prefix, resolve a reference or disclose its suffix', () => {
+  for (const url of [
+    'https://example.org/Q4–report.pdf?sig=CANARY',
+    'https://example.org/report…?sig=CANARY',
+    'https://example.org/page?name=a—b&sig=CANARY',
+    'https://example.org/folder)report?sig=CANARY',
+    'https://example.org%2Eexample.org/file?sig=CANARY',
+  ]) {
+    const text = `Read ${url} or ${link}.`;
+    assert.deepEqual(postedUrls(text), [link], url);
+    assert.equal(replyUrls(text), undefined, url);
+    const seen: string[] = [];
+    assert.equal(
+      maskLinks(text, (raw) => '[u' + seen.push(raw) + ']'),
+      'Read [link] or [u1].',
+      url,
+    );
+    assert.deepEqual(seen, [link]);
+    assert.doesNotMatch(citationSnippet(text), /CANARY/);
+  }
+  assert.equal(maskLinks('example.org/Q4–report.pdf?sig=CANARY'), '[link]');
+  assert.deepEqual(postedUrls('See (https://example.org/file%20name.pdf).'), [
+    'https://example.org/file%20name.pdf',
+  ]);
 });
 
 test('citation snippets redact every link-like span', () => {

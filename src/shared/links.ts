@@ -1,8 +1,7 @@
 import { LinkifyIt } from 'linkify-it';
 import tlds from 'tlds' with { type: 'json' };
 
-const explicit = new LinkifyIt({ urlAuth: true });
-const outgoing = new LinkifyIt({ urlAuth: true, fuzzyLink: true, fuzzyIP: true, tlds });
+const links = new LinkifyIt({ urlAuth: true, fuzzyLink: true, fuzzyIP: true, tlds });
 const http = /^https?:\/\//i;
 // Invisible formatting, stray controls (not ordinary whitespace) and backslashes.
 const hidden = '[\\p{Cf}\\\\\\0-\\x08\\x0e-\\x1f\\x7f-\\x9f]';
@@ -13,15 +12,30 @@ const hiddenAfter = new RegExp('^' + hidden, 'u');
 const schemes = 'file|javascript|data|tel|mailto|whatsapp';
 const unsupported = new RegExp(`(?:^|[\\s(<])(?:${schemes}):(?!\\s|$)`, 'i');
 
+// A chat linkifier may stop at an en dash in a filename or a percent
+// escape in a hostname. Only ordinary closing punctuation can follow the
+// match in the same token. Otherwise redact through the end of the token
+// and never treat the prefix (or another match inside it) as a grant.
+function* spans(text: string) {
+  const tail = /\S*/uy;
+  let end = 0;
+  for (const { index, lastIndex, raw } of links.match(text) ?? []) {
+    if (index < end) continue;
+    tail.lastIndex = lastIndex;
+    const suffix = tail.exec(text)![0];
+    const partial = /[^.,!?;:)\]}>"'’”»…。，！？、；：）】]/u.test(suffix);
+    end = partial ? lastIndex + suffix.length : lastIndex;
+    yield { index, lastIndex: end, raw, partial };
+  }
+}
+
 export function postedUrls(text: string): string[] {
-  return [
-    ...new Set(
-      explicit
-        .match(text)
-        ?.filter((m) => http.test(m.raw) && m.raw.length <= 4096)
-        .map((m) => m.raw),
-    ),
-  ].slice(0, 16);
+  const urls = new Set<string>();
+  for (const { raw, partial } of spans(text)) {
+    if (!partial && http.test(raw) && raw.length <= 4096) urls.add(raw);
+    if (urls.size === 16) break;
+  }
+  return [...urls];
 }
 
 // Compatibility-normalize, then either drop invisible formatting (reading a
@@ -36,10 +50,11 @@ function reading(text: string, mode: 'joined' | 'spaced') {
 function scan(text: string) {
   // Bidi overrides can display any text in reverse; they are never needed in chat.
   if (unsupported.test(text) || /[\u202d\u202e]/.test(text)) return;
-  const found = outgoing.match(text) ?? [];
+  const found = [...spans(text)];
   let end = 0;
   for (const match of found) {
     if (
+      match.partial ||
       !http.test(match.raw) ||
       match.raw.length > 4096 ||
       /:\/\//.test(text.slice(end, match.index))
@@ -79,10 +94,10 @@ export function replyUrls(text: string): string[] | undefined {
 export function maskLinks(text: string, reference?: (url: string) => string): string {
   let result = '';
   let end = 0;
-  for (const match of outgoing.match(text) ?? []) {
+  for (const match of spans(text)) {
     result += text.slice(end, match.index);
     result +=
-      reference && http.test(match.raw) && match.raw.length <= 4096
+      reference && !match.partial && http.test(match.raw) && match.raw.length <= 4096
         ? reference(match.raw)
         : '[link]';
     end = match.lastIndex;
@@ -93,14 +108,12 @@ export function maskLinks(text: string, reference?: (url: string) => string): st
 
 function redact(text: string) {
   const link = '[link]';
-  let out = text
+  const out = text
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/\S+/gu, (part) => (/(?:[\\/]\p{Cf}*){2}[^\s\\/]/u.test(part) ? link : part))
     .replace(new RegExp(`(?<![\\p{L}\\p{N}])(?:${schemes}|https?|ftp):(?!\\s|$)\\S*`, 'giu'), link);
-  for (const match of (outgoing.match(out) ?? []).reverse())
-    out = out.slice(0, match.index) + link + out.slice(match.lastIndex);
-  return out;
+  return maskLinks(out);
 }
 
 // A one-line citation excerpt with every link-like span (URLs, bare domains,
