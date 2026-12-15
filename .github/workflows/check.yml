@@ -24,8 +24,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends ffmpeg
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run check
-      - name: Build and verify the offline containers
-        run: npm run verify:compose
+      - name: Build and verify the offline containers from a private checkout
+        run: |
+          chmod -R go-rwx src packages/whatsapp/src
+          chmod go-rwx package.json package-lock.json packages/whatsapp/package.json
+          npm run verify:compose
       - name: Stop the demo
         if: always()
         run: npm run demo:stop
