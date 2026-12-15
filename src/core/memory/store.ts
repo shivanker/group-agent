@@ -20,6 +20,7 @@ export type Options = {
   dataDir: string;
   groupId: string;
   embeddings: boolean;
+  embeddingModel?: string;
   fetchImportedLinks: boolean;
   pages?: boolean;
 };
@@ -67,6 +68,7 @@ export function openStore({
           timestamp INTEGER NOT NULL,
           payload TEXT NOT NULL,
           head INTEGER NOT NULL DEFAULT 0,
+          embedding_model TEXT,
           embedding BLOB
         ) STRICT;
         CREATE UNIQUE INDEX IF NOT EXISTS head ON events(message_id) WHERE head=1;

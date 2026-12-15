@@ -245,13 +245,19 @@ export class Memory {
     if (job.kind !== 'embed' || !this.current(job)) return;
     const unit = unitVector(vector);
     if (!unit) throw new Error('Invalid embedding');
-    this.#db.prepare('UPDATE events SET embedding=? WHERE event_id=?').run(unit, job.event.eventId);
+    this.#db
+      .prepare('UPDATE events SET embedding=?,embedding_model=? WHERE event_id=?')
+      .run(unit, this.#options.embeddingModel ?? 'default', job.event.eventId);
   }
 
   search(query: string, vector?: number[], limit = 12): Passage[] {
-    return find(this.#db, query, this.#options.embeddings ? vector : undefined, limit).map((id) =>
-      this.get(id)!,
-    );
+    return find(
+      this.#db,
+      query,
+      this.#options.embeddings ? vector : undefined,
+      limit,
+      this.#options.embeddingModel ?? 'default',
+    ).map((id) => this.get(id)!);
   }
 
   get(messageId: string): Passage | undefined {

@@ -97,3 +97,15 @@ test('ties use message ID order and neighbors never include tombstones', (t) => 
     ['m4', 'm2', 'm1'],
   );
 });
+
+test('switching embedding models never compares vectors from different spaces', (t) => {
+  const { db, open, options } = fixture(t, { embeddings: true, embeddingModel: 'first' });
+  db.ingest(event(1, { text: 'release' }));
+  const job = db.claim()!;
+  db.setEmbedding(job, [1, 0]);
+  db.finish(job);
+  options.embeddingModel = 'second';
+  const next = open();
+  assert.deepEqual(next.search('unrelated', [1, 0]), []);
+  assert.equal(next.search('release', [1, 0])[0]?.event.messageId, 'm1');
+});

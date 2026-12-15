@@ -15,16 +15,16 @@ export function unitVector(values: number[]): Float32Array | undefined {
   return Float32Array.from(values, (x) => x / norm);
 }
 
-function semantic(db: DatabaseSync, query: Float32Array, limit: number): string[] {
+function semantic(db: DatabaseSync, query: Float32Array, limit: number, model: string): string[] {
   const hits: { id: string; score: number }[] = [];
   // Exact cosine similarity. Keep only the top k in memory, and ignore
   // embeddings from incompatible dimensions.
   const rows = db
     .prepare(
       `SELECT message_id,embedding FROM active
-    WHERE length(embedding)=? ORDER BY timestamp DESC,message_id DESC`,
+    WHERE length(embedding)=? AND embedding_model=? ORDER BY timestamp DESC,message_id DESC`,
     )
-    .iterate(query.byteLength);
+    .iterate(query.byteLength, model);
   for (const row of rows) {
     const bytes = row.embedding as Uint8Array;
     const vector = new Float32Array(bytes.buffer, bytes.byteOffset, query.length);
@@ -43,6 +43,7 @@ export function find(
   query: string,
   vector: number[] | undefined,
   limit: number,
+  model: string,
 ): string[] {
   if (!Number.isSafeInteger(limit) || limit <= 0) return [];
   // Never interpret user input as FTS operators or column names.
@@ -64,7 +65,7 @@ export function find(
   const unit = vector && unitVector(vector);
   // Reciprocal rank fusion avoids treating BM25 and cosine as comparable scores.
   const scores = new Map<string, number>();
-  for (const list of [lexical, unit ? semantic(db, unit, limit) : []]) {
+  for (const list of [lexical, unit ? semantic(db, unit, limit, model) : []]) {
     list.forEach((id, i) => scores.set(id, (scores.get(id) ?? 0) + 1 / (60 + i + 1)));
   }
   const ranked = [...scores.keys()].sort((a, b) => scores.get(b)! - scores.get(a)!);
