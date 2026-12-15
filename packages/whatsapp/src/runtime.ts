@@ -132,8 +132,17 @@ export function run(
     socket.ev.on('creds.update', () => {
       if (!closed) save();
     });
-    socket.ev.on('connection.update', ({ qr: code }) => {
-      if (!closed && pairing && code && process.stdout.isTTY && !auth.creds.me) {
+    let announced = false;
+    socket.ev.on('connection.update', ({ qr: code, connection }) => {
+      if (closed || !pairing || !process.stdout.isTTY) return;
+      // isNewLogin precedes the pairing acknowledgement and mandatory restart.
+      // Wait for the authenticated connection before inviting the operator to stop.
+      if (connection === 'open' && auth.creds.me && !announced) {
+        save();
+        announced = true;
+        console.info('WhatsApp paired. Credentials saved. You can stop the pairing container now.');
+      }
+      if (code && !auth.creds.me) {
         qr.generate(code, { small: true }, (output) => process.stdout.write(output + '\n'));
       }
     });

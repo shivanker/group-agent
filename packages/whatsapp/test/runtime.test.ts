@@ -263,3 +263,35 @@ test('only a live scoped media handle can retrieve complete authenticated bytes'
   await assert.rejects(api.media(handle));
   assert.equal(streams.length, 4);
 });
+
+test('pairing announces success once, after the authenticated restart and credential save', async (t) => {
+  const { options, start } = setup(t, false);
+  options.pairing = true;
+  const original = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+  Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
+  try {
+    const generate = t.mock.method(qr, 'generate', () => {});
+    const info = t.mock.method(console, 'info', () => {});
+    const { ev, config, api } = start();
+    ev.emit('connection.update', { qr: 'synthetic' });
+    assert.equal(generate.mock.callCount(), 1);
+    const me = { id: '333:1@s.whatsapp.net', lid: '777:1@lid' };
+    config.auth.creds.me = me;
+    ev.emit('creds.update', { me });
+    ev.emit('connection.update', { isNewLogin: true });
+    assert.equal(info.mock.callCount(), 0);
+    ev.emit('connection.update', { connection: 'open' });
+    ev.emit('connection.update', { connection: 'open' });
+    assert.equal(info.mock.callCount(), 1);
+    assert.deepEqual(info.mock.calls[0]!.arguments, [
+      'WhatsApp paired. Credentials saved. You can stop the pairing container now.',
+    ]);
+    await api.close();
+    const db = openState(options.dataDir, groupId);
+    assert.deepEqual(authentication(db, groupId).auth.creds.me, me);
+    db.close();
+  } finally {
+    if (original) Object.defineProperty(process.stdout, 'isTTY', original);
+    else Reflect.deleteProperty(process.stdout, 'isTTY');
+  }
+});
