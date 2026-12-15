@@ -17,10 +17,13 @@ export function flag(name: string) {
 }
 
 type SocketName = 'core' | 'adapter' | 'gate-core' | 'gate-adapter';
-export function endpoint(name: SocketName, secret: SocketName | 'import' = name): Endpoint {
+export function readSecret(secret: SocketName | 'import' | 'members') {
   const token = readFileSync('/run/secrets/' + secret, 'utf8').trim();
   if (!/^[a-f0-9]{64}$/.test(token)) throw new Error('Invalid service secret');
-  return { token, socketPath: '/ipc/' + name + '/api.sock' };
+  return token;
+}
+export function endpoint(name: SocketName, secret: SocketName | 'import' = name): Endpoint {
+  return { token: readSecret(secret), socketPath: '/ipc/' + name + '/api.sock' };
 }
 
 // Never report raw errors from providers or user-controlled data.

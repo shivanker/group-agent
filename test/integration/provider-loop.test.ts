@@ -272,7 +272,7 @@ async function stack(
     pages: true,
   });
   const core: Endpoint = { socketPath: sock('core'), token: token() };
-  const coreRpc = coreServer(memory, GROUP, core.token, token());
+  const coreRpc = coreServer(memory, GROUP, core.token, token(), token());
 
   // The adapter's platform side: single-use reply handles and group media.
   const issued = new Set<string>();

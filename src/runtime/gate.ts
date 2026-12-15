@@ -6,7 +6,7 @@ import { Sources } from '../gate/sources.ts';
 import { providers, validateKeys } from '../gate/providers.ts';
 import { offlineModels, offlineTransport } from '../gate/offline.ts';
 import { gateServers } from '../gate/server.ts';
-import { demo, endpoint, flag, group, onShutdown, run } from './common.ts';
+import { demo, endpoint, flag, group, onShutdown, readSecret, run } from './common.ts';
 
 run(async () => {
   const adapter = endpoint('gate-adapter'),
@@ -40,7 +40,7 @@ run(async () => {
     transport: demo ? offlineTransport : undefined,
     coreToken: core.token,
     adapterToken: adapter.token,
-    importToken: endpoint('gate-adapter', 'import').token,
+    importToken: readSecret('import'),
     tunnels: !demo,
   });
   await listenLocal(servers.core, core.socketPath);

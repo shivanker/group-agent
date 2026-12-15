@@ -40,7 +40,7 @@ for (const dir of [
 ]) {
   ensure(`data/${mode}/${dir}`);
 }
-for (const name of ['core', 'adapter', 'gate-core', 'gate-adapter', 'import']) {
+for (const name of ['core', 'adapter', 'gate-core', 'gate-adapter', 'import', 'members']) {
   ensure(`secrets/${mode}/${name}`, randomBytes(32).toString('hex') + '\n');
 }
 for (const provider of ['anthropic', 'openai']) ensure(`secrets/${mode}/${provider}`, '');

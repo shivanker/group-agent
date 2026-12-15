@@ -5,7 +5,7 @@ import { remoteGate } from '../shared/gateway.ts';
 import { nativeVideoLimit, resolvePresets } from '../shared/presets.ts';
 import { listenLocal } from '../shared/rpc.ts';
 import { adapterClient } from './adapter.ts';
-import { demo, endpoint, flag, group, onShutdown, run } from './common.ts';
+import { demo, endpoint, flag, group, onShutdown, readSecret, run } from './common.ts';
 
 run(async () => {
   const config = resolvePresets(process.env);
@@ -25,7 +25,7 @@ run(async () => {
     fetchImportedLinks: flag('FETCH_IMPORTED_LINKS'),
     pages: features.pages,
   });
-  const server = coreServer(memory, group, core.token, endpoint('core', 'import').token);
+  const server = coreServer(memory, group, core.token, readSecret('import'), readSecret('members'));
   await listenLocal(server, core.socketPath);
   const stop = new AbortController();
   const workers = runWorkers(

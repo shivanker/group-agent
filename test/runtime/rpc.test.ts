@@ -38,7 +38,7 @@ async function setup(
     search: false,
     fetchImportedLinks,
   });
-  const receiver = coreServer(memory, groupId, core.token, importToken);
+  const receiver = coreServer(memory, groupId, core.token, importToken, 'm'.repeat(64));
   const sent: string[] = [];
   const sender = adapterServer(
     {
@@ -91,6 +91,12 @@ test('only normalized scoped events and bound handles reach the adapter and memo
   await Promise.all([deliver(q), deliver(q)]);
   assert.ok(sources.find('https://example.org/ok'));
   assert.equal(memory.recent(10).length, 1);
+  const stored = memory.get(q.messageId)!.event;
+  assert.doesNotMatch(JSON.stringify(stored), /@lid/);
+  await deliver(message(2, 'Same person', { mentions: [q.senderId] }));
+  const next = memory.get('message-2')!.event;
+  assert.equal(next.senderId, stored.senderId);
+  assert.deepEqual(next.mentions, [stored.senderId]);
   const handle = q.replyHandle!;
   for (const [path, extra] of [
     ['/v1/reply', { text: 'send', trace: newTrace(), groupId: 'elsewhere' }],

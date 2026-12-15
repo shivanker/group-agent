@@ -1,5 +1,6 @@
+import { createHmac } from 'node:crypto';
 import { z } from 'zod';
-import { eventSchema } from '../shared/event.ts';
+import { eventSchema, type ChatEvent } from '../shared/event.ts';
 import { rpcServer, RpcError } from '../shared/rpc.ts';
 import type { Memory } from './memory/index.ts';
 
@@ -14,7 +15,21 @@ export function coreServer(
   groupId: string,
   eventToken: string,
   importToken: string,
+  memberKey: string,
 ) {
+  // Key member labels per installation, including import pseudonyms. Keep the
+  // original phone and linked-device addresses out of stored metadata.
+  const alias = (id: string) =>
+    createHmac('sha256', memberKey)
+      .update(JSON.stringify([groupId, id]))
+      .digest('hex')
+      .slice(0, 32);
+  const ingest = (event: ChatEvent) =>
+    memory.ingest({
+      ...event,
+      senderId: alias(event.senderId),
+      mentions: event.mentions.map(alias),
+    });
   return rpcServer({
     '/v1/events': {
       token: eventToken,
@@ -24,7 +39,7 @@ export function coreServer(
         if (!parsed.success) throw new RpcError(400);
         const event = parsed.data;
         if (event.groupId !== groupId || event.origin === 'import') throw new RpcError(403);
-        return { accepted: memory.ingest(event) };
+        return { accepted: ingest(event) };
       },
     },
     '/v1/import': {
@@ -52,7 +67,7 @@ export function coreServer(
         return events.map((event) => {
           if (memory.seen(event.eventId)) return 'duplicate';
           const overlap = memory.overlaps(event.timestamp, event.text);
-          if (commit && (!overlap || includeOverlaps)) memory.ingest(event);
+          if (commit && (!overlap || includeOverlaps)) ingest(event);
           return overlap ? 'overlap' : 'new';
         });
       },
