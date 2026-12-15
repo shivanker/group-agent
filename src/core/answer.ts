@@ -44,6 +44,7 @@ export type Features = {
   webSearch: boolean;
   pages: boolean;
   embeddings: boolean;
+  transcription?: boolean;
   nativeVideoMaxBytes: number;
 };
 const processing = 'Some referenced material is still processing.';

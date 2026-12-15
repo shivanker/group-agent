@@ -30,9 +30,17 @@ async function work(options: WorkerOptions, job: Job, trace: string) {
   switch (job.kind) {
     case 'attachment': {
       const attachment = job.attachment!;
+      if (attachment.kind === 'audio' && features.transcription === false)
+        throw new MediaError('unsupported', 'Audio transcription disabled');
       const bytes = await adapter.media(attachment.handle);
       if (!memory.current(job)) return;
-      const result = await enrichAttachment(attachment, bytes, gate, features.nativeVideoMaxBytes);
+      const result = await enrichAttachment(
+        attachment,
+        bytes,
+        gate,
+        features.nativeVideoMaxBytes,
+        features.transcription,
+      );
       memory.enrich(job, result.text, result.path);
       return;
     }

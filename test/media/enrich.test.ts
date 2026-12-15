@@ -304,6 +304,25 @@ describe('video', () => {
     assert.equal(result.path, 'video-frames-transcript');
   });
 
+  test('turning off speech keeps the video frames and makes no transcription request', async () => {
+    const { client, transcriptions, completions } = stub();
+    const result = await enrichAttachment(
+      attachment('video', 'video/mp4'),
+      media.video!,
+      client,
+      0,
+      false,
+    );
+    assert.equal(result.path, 'video-frames');
+    assert.match(result.text, /Audio transcription is disabled/);
+    assert.equal(completions.length, 1);
+    await rejectsWith(
+      enrichAttachment(attachment('audio', 'audio/ogg'), media.voice!, client, 0, false),
+      'unsupported',
+    );
+    assert.equal(transcriptions.length, 0);
+  });
+
   test('a container the native path does not take falls back to frames', async () => {
     const { client, completions } = stub();
     const result = await enrichAttachment(

@@ -11,6 +11,7 @@ run(async () => {
   const config = resolvePresets(process.env);
   const features = {
     embeddings: config.embedding !== null,
+    transcription: config.transcription !== null,
     pages: flag('READ_PAGES'),
     webSearch: flag('WEB_SEARCH'),
     nativeVideoMaxBytes: nativeVideoLimit(config),

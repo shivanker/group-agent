@@ -52,6 +52,7 @@ export async function enrichAttachment(
   data: Buffer,
   models: ModelClient,
   nativeVideoMaxBytes: number,
+  transcription = true,
 ): Promise<Enrichment> {
   if (data.length === 0) throw new MediaError('malformed', 'media is empty');
   if (data.length > limits.maxInputBytes[attachment.kind]) {
@@ -63,9 +64,10 @@ export async function enrichAttachment(
     case 'pdf':
       return enrichPdf(data, models);
     case 'audio':
+      if (!transcription) throw new MediaError('unsupported', 'Audio transcription disabled');
       return enrichAudio(data, models);
     case 'video':
-      return enrichVideo(attachment, data, models, nativeVideoMaxBytes);
+      return enrichVideo(attachment, data, models, nativeVideoMaxBytes, transcription);
   }
 }
 
@@ -176,6 +178,7 @@ async function enrichVideo(
   data: Buffer,
   models: ModelClient,
   nativeVideoMaxBytes: number,
+  transcription: boolean,
 ): Promise<Enrichment> {
   const fitsNative = nativeVideoMaxBytes > 0 && data.length <= nativeVideoMaxBytes;
   const prepared = await withInputFile(data, async (path) => {
@@ -183,16 +186,16 @@ async function enrichVideo(
     if (!info.video) throw new MediaError('malformed', 'media has no video');
     const mime = nativeMime(attachment, info);
     if (mime && fitsNative) return { mime };
-    return sample(path, info);
+    return sample(path, info, transcription);
   });
   if ('mime' in prepared) {
     const files = [{ mime: prepared.mime, data, label: 'video' }];
     return { text: await describe(models, nativePrompt, files, maxText), path: 'video-native' };
   }
-  return describeFrames(prepared, models);
+  return describeFrames(prepared, models, transcription);
 }
 
-async function sample(path: string, info: Probe): Promise<Sampled> {
+async function sample(path: string, info: Probe, transcription: boolean): Promise<Sampled> {
   const frames: ModelFile[] = [];
   const times: number[] = [];
   for (const at of frameTimes(info.duration)) {
@@ -202,7 +205,10 @@ async function sample(path: string, info: Probe): Promise<Sampled> {
     times.push(at);
   }
   if (frames.length === 0) throw new MediaError('malformed', 'media could not be read');
-  const audio = info.hasAudio ? await extractAudio(path, demuxers.video).catch(skipFailed) : null;
+  const audio =
+    info.hasAudio && transcription
+      ? await extractAudio(path, demuxers.video).catch(skipFailed)
+      : null;
   return { info, frames, times, ...(audio && audio.length > 0 ? { audio } : {}) };
 }
 
@@ -220,7 +226,11 @@ export function frameTimes(duration: number | undefined): number[] {
   return Array.from({ length: count }, (_, i) => ((i + 0.5) * span) / count);
 }
 
-async function describeFrames(sampled: Sampled, models: ModelClient): Promise<Enrichment> {
+async function describeFrames(
+  sampled: Sampled,
+  models: ModelClient,
+  enabled: boolean,
+): Promise<Enrichment> {
   const { info, frames, times, audio } = sampled;
   // Leave room in the result for the header and the visual description.
   const budget = maxText - limits.maxDescriptionChars - 500;
@@ -229,11 +239,13 @@ async function describeFrames(sampled: Sampled, models: ModelClient): Promise<En
     : '';
   const audioNote = !info.hasAudio
     ? 'The video has no audio track.'
-    : !audio
-      ? 'The audio track could not be decoded.'
-      : transcript
-        ? ''
-        : 'No speech was detected in the audio.';
+    : !enabled
+      ? 'Audio transcription is disabled.'
+      : !audio
+        ? 'The audio track could not be decoded.'
+        : transcript
+          ? ''
+          : 'No speech was detected in the audio.';
   const stamps = times.map(formatTimestamp).join(', ');
   const length = info.duration ? formatTimestamp(info.duration) : 'unknown';
 
