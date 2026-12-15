@@ -14,6 +14,18 @@ import { envelope, expiring, inScope } from './normalize.ts';
 
 type Origin = 'history' | 'live';
 
+// With cached metadata Baileys 7.2.3 copies only the phone's body and time
+// onto the placeholder, losing the recovered chat and retention flags. Its
+// boolean sentinel still deduplicates requests but uses the full phone frame.
+// Keep disqualifying placeholder metadata so it still vetoes the recovery.
+export function preserveRecoveryFlags(cache: WASocket['placeholderResendCache'], groupId: string) {
+  const set = cache.set.bind(cache);
+  cache.set = (id, value) => {
+    const frame = value as WAMessage;
+    return set(id, frame && inScope(groupId, frame) && !expiring(frame) ? true : value);
+  };
+}
+
 // Socket/chats emits the original upsert before processMessage. In 7.2.3 the
 // event buffer Object.assigns updates onto that same object, even for different
 // participants. A revoke can overwrite the entire key. Capture the original
@@ -28,8 +40,9 @@ export function onOriginals(
   const emit = ev.emit.bind(ev);
   ev.emit = (event, data) => {
     if (event === 'messages.upsert') {
-      const { messages, type, requestId } = data as BaileysEventMap['messages.upsert'];
-      const origin = type === 'notify' && !requestId ? 'live' : 'history';
+      const upsert = data as BaileysEventMap['messages.upsert'];
+      const { messages, type } = upsert;
+      const origin = type === 'notify' && !Object.hasOwn(upsert, 'requestId') ? 'live' : 'history';
       for (const frame of messages) {
         if (inScope(groupId, frame) && frame.messageStubType !== WAMessageStubType.REVOKE)
           originals.set(frame, { frame: { ...frame }, origin });

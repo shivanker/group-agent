@@ -319,6 +319,7 @@ function offline(t: TestContext) {
       socket = makeWASocket(config);
       return {
         ev: socket.ev,
+        placeholderResendCache: socket.placeholderResendCache,
         messageSecretStore: socket.messageSecretStore,
         status: 'closed',
         connect: async () => {},
@@ -342,6 +343,62 @@ function offline(t: TestContext) {
 }
 
 const protocol = proto.Message.ProtocolMessage.Type;
+
+test('phone recovery retains privacy flags and stays historical without a stanza ID', async (t) => {
+  const { socket, events, flush } = offline(t);
+  const recovered = [
+    { ...frame, key: { ...key, id: 'ordinary' } },
+    { ...frame, key: { ...key, id: 'duration' }, ephemeralDuration: 30 },
+    { ...frame, key: { ...key, id: 'timestamp' }, ephemeralExpirationTimestamp: 120 },
+    { ...frame, key: { ...key, id: 'status' } },
+    { ...frame, key: { ...key, id: 'foreign', remoteJid: '999@g.us' } },
+  ];
+  for (const { key: target } of recovered) {
+    await socket.placeholderResendCache.set(target.id, {
+      key: { ...key, id: target.id },
+      isGroupStatus: target.id === 'status',
+    });
+  }
+  await socket.upsertMessage(
+    {
+      key: { remoteJid: '333@s.whatsapp.net', id: 'response', fromMe: true },
+      message: proto.Message.fromObject({
+        protocolMessage: {
+          type: protocol.PEER_DATA_OPERATION_REQUEST_RESPONSE_MESSAGE,
+          peerDataOperationRequestResponseMessage: {
+            peerDataOperationResult: recovered.map((message) => ({
+              placeholderMessageResendResponse: {
+                webMessageInfoBytes: proto.WebMessageInfo.encode(message).finish(),
+              },
+            })),
+          },
+        },
+      }),
+    },
+    'notify',
+  );
+  await flush();
+  socket.ev.buffer();
+  for (const requestId of [undefined, '']) {
+    socket.ev.emit('messages.upsert', {
+      type: 'notify',
+      requestId,
+      messages: [{ ...frame, key: { ...key, id: 'recovery-' + String(requestId) } }],
+    });
+  }
+  socket.ev.emit('messages.upsert', { type: 'notify', messages: [{ ...frame }] });
+  await flush();
+  assert.deepEqual(
+    events.map((e) => [e.messageId, e.origin, !!e.replyHandle]),
+    [
+      ['ordinary', 'history', false],
+      ['recovery-undefined', 'history', false],
+      ['recovery-', 'history', false],
+      [key.id, 'live', true],
+    ],
+  );
+});
+
 function mutation(id: string, revoke = false, remoteJid = groupId): WAMessage {
   const action = {
     key: { ...key, remoteJid },

@@ -47,8 +47,8 @@ instance per deployment.
   and opaque capabilities to the core. Sender and mention IDs can contain phone
   numbers. Quotes contribute at most an in-group stanza ID. Originals and edits
   marked ephemeral, expiring, timed after reading or view-once are skipped.
-  Avoid groups with disappearing messages
-  since this depends on the metadata WhatsApp delivers.
+  Avoid groups with disappearing messages since this depends on the metadata
+  WhatsApp delivers.
   Offline appends and phone recovery messages are marked as history and stay
   silent. There is no subscription to bulk history events. Messages received
   during pairing, more than ten minutes old, or more than a minute ahead of
@@ -67,6 +67,10 @@ instance per deployment.
 - Baileys 7.2.3 can merge a secondary update into a buffered message and
   discard the target chat, status flags and origin. The adapter wraps the
   socket's event emitter to capture the original upsert before that merge.
+  A phone recovery stays historical even if the request ID is empty or missing
+  from the phone response. For eligible placeholders the adapter caches only
+  a request marker so the phone's chat and expiry fields survive. A recovery
+  with insufficient group or author metadata may therefore be skipped.
   It ignores standalone updates and authenticates encrypted message edits
   directly with the Baileys helper and local group secrets. Missing secrets
   prevent decryption. Baileys still manages its own secret store and can
@@ -87,8 +91,8 @@ instance per deployment.
   result can lose the reply. Retrying cannot submit it again. This is an
   at-most-once submission policy, with no guarantee of recipient delivery.
 - `media(handle)` retrieves audio, image, PDF or video bytes on demand, including
-  instant video notes (`ptvMessage`). The
-  v1 limit is **32 MiB per decrypted attachment** with a 90-second request
+  instant video notes (`ptvMessage`). The v1 limit is **32 MiB per decrypted
+  attachment** with a 90-second request
   timeout, even when a downstream processor supports more. No partial
   plaintext is returned before Baileys finishes authentication. Expired or
   unsupported media paths can fail. Accepted edits and deletions invalidate

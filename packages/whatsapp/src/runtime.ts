@@ -10,7 +10,7 @@ import qr from 'qrcode-terminal';
 import { AmbiguousSend } from '../../../src/shared/adapter.ts';
 import { type ChatEvent } from '../../../src/shared/event.ts';
 import { GateAgent, mediaHost, socketHost } from './gate.ts';
-import { onOriginals, decryptEdit } from './mutations.ts';
+import { onOriginals, decryptEdit, preserveRecoveryFlags } from './mutations.ts';
 import { normalize, envelope, deletion, type MediaRef } from './normalize.ts';
 import { openState, authentication, messages, replyWindowMs } from './state.ts';
 
@@ -25,7 +25,8 @@ export type Options = {
 type Socket = Pick<
   WASocket,
   'messageSecretStore' | 'ev' | 'connect' | 'destroy' | 'sendMessage' | 'status'
->;
+> &
+  Partial<Pick<WASocket, 'placeholderResendCache'>>;
 type Download = typeof downloadContentFromMessage;
 
 // Only normalized events are retried. A core ack can get lost, so the event
@@ -141,6 +142,8 @@ export function run(
       generateHighQualityLinkPreview: false,
       getMessage: async () => undefined,
     });
+    if (socket.placeholderResendCache)
+      preserveRecoveryFlags(socket.placeholderResendCache, groupId);
     socket.ev.on('creds.update', () => {
       if (!closed) save();
     });
