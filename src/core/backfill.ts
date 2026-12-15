@@ -19,6 +19,10 @@ export interface ExportResult {
   warnings: string[];
 }
 
+export function validOffset(minutes: number) {
+  return Number.isInteger(minutes) && minutes >= -720 && minutes <= 840;
+}
+
 const maxText = 65536;
 const bidi = '[\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]';
 const space = '[ \\u00a0\\u202f]';
@@ -147,7 +151,7 @@ export function parseExport(text: string, options: ExportOptions): ExportResult 
   const { groupId, dayFirst, offsetMinutes } = options;
   id.parse(groupId);
   if (typeof dayFirst !== 'boolean') throw new TypeError('dayFirst must be a boolean');
-  if (!Number.isInteger(offsetMinutes) || offsetMinutes < -720 || offsetMinutes > 840) {
+  if (!validOffset(offsetMinutes)) {
     throw new RangeError('offsetMinutes must be an integer from -720 to 840');
   }
 

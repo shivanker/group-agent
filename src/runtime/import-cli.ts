@@ -1,8 +1,9 @@
 import { parseArgs } from 'node:util';
+import { validOffset } from '../core/backfill.ts';
 import { endpoint, group, run } from './common.ts';
 import { importText } from './import.ts';
 
-run(async () => {
+function options() {
   const { values } = parseArgs({
     options: {
       commit: { type: 'boolean' },
@@ -11,25 +12,55 @@ run(async () => {
       'offset-minutes': { type: 'string', default: '0' },
     },
   });
+  const offset = values['offset-minutes'];
+  if (!/^[+-]?\d+$/.test(offset) || !validOffset(Number(offset))) throw new Error();
+  return {
+    offsetMinutes: Number(offset),
+    dayFirst: !values['month-first'],
+    includeOverlaps: !!values['include-overlaps'],
+    commit: !!values.commit,
+  };
+}
+
+async function readExport() {
   let length = 0;
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) {
     length += chunk.length;
-    if (length > 32 * 1024 * 1024) throw new Error('Export too large');
+    if (length > 32 * 1024 * 1024) throw new Error();
     chunks.push(chunk);
   }
-  if (!length) throw new Error('Expected a text export on standard input');
-  const report = await importText(
-    new TextDecoder('utf8', { fatal: true }).decode(Buffer.concat(chunks)),
-    {
-      groupId: group,
-      offsetMinutes: Number(values['offset-minutes']),
-      dayFirst: !values['month-first'],
-      includeOverlaps: !!values['include-overlaps'],
-      commit: !!values.commit,
-      gate: endpoint('gate-adapter', 'import'),
-      core: endpoint('core', 'import'),
-    },
-  );
+  const text = new TextDecoder('utf8', { fatal: true }).decode(Buffer.concat(chunks));
+  if (!text.trim() || text.includes('\0') || text.startsWith('PK\x03\x04')) throw new Error();
+  return text;
+}
+
+run(async () => {
+  // Argument parser exceptions can contain a path or a piece of an export.
+  let settings, text;
+  try {
+    settings = options();
+  } catch {
+    console.error(
+      'Expected [--month-first] [--offset-minutes=N] [--commit] [--include-overlaps]. N must be an integer from -720 to 840.',
+    );
+    process.exitCode = 2;
+    return;
+  }
+  try {
+    text = await readExport();
+  } catch {
+    console.error(
+      'Provide a nonempty UTF-8 text export of up to 32 MiB on standard input. Extract ZIP archives first.',
+    );
+    process.exitCode = 2;
+    return;
+  }
+  const report = await importText(text, {
+    ...settings,
+    groupId: group,
+    gate: endpoint('gate-adapter', 'import'),
+    core: endpoint('core', 'import'),
+  });
   console.log(JSON.stringify(report, null, 2));
 });
