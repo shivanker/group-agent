@@ -1,0 +1,110 @@
+import { z } from 'zod';
+import { operation, traceId } from '../shared/gateway.ts';
+import type { ModelClient } from '../shared/models.ts';
+import { postSchema } from '../shared/provenance.ts';
+import { RpcError, rpcServer } from '../shared/rpc.ts';
+import { Denied } from './audit.ts';
+import { checkReply, readPage, type WebPolicy } from './pages.ts';
+import { searchWeb } from './search.ts';
+import { attachTunnel } from './tunnel.ts';
+
+export type GateConfig = WebPolicy & {
+  models: (trace: string) => ModelClient;
+  coreToken: string;
+  adapterToken: string;
+  importToken: string;
+  fetchImportedLinks: boolean;
+};
+
+function decode(data: string) {
+  const bytes = Buffer.from(data, 'base64');
+  if (bytes.toString('base64') !== data) throw new RpcError(400);
+  return bytes;
+}
+
+async function execute(config: GateConfig, body: unknown) {
+  const parsed = operation.safeParse(body);
+  if (!parsed.success) throw new RpcError(400);
+  const args = parsed.data;
+  const models = config.models(args.trace);
+  switch (args.op) {
+    case 'page':
+      return readPage(config, args.trace, args.url);
+    case 'search':
+      return searchWeb(config, args.trace, args.terms);
+    case 'complete':
+      return models.complete({
+        role: args.role,
+        system: args.system,
+        prompt: args.prompt,
+        files: args.files?.map((file) => ({ ...file, data: decode(file.data) })),
+      });
+    case 'transcribe':
+      return models.transcribe(decode(args.data), args.mime);
+    case 'embed':
+      return models.embed(args.text);
+  }
+}
+
+export function gateServers(config: GateConfig) {
+  const { audit } = config;
+  // Do not hand the core a route for registering URLs, even with the wrong
+  // token. Each socket is mounted only in the container that needs it.
+  const onDenied = (component: 'adapter' | 'core') => () => audit.blocked(component);
+  async function guard(component: 'adapter' | 'core', run: () => unknown) {
+    try {
+      return await run();
+    } catch (error) {
+      if (error instanceof Denied) throw new RpcError(403);
+      if (error instanceof RpcError) {
+        audit.blocked(component, 'rpc', undefined, 'invalid operation');
+        throw error;
+      }
+      throw new RpcError(502);
+    }
+  }
+  const core = rpcServer(
+    {
+      '/v1/run': {
+        token: config.coreToken,
+        limit: 34 * 1024 * 1024,
+        run: (body) => guard('core', () => execute(config, body)),
+      },
+    },
+    onDenied('core'),
+  );
+  function post(body: unknown, imported: boolean) {
+    const parsed = postSchema.safeParse(body);
+    if (!parsed.success || imported !== (parsed.data.origin === 'import')) throw new RpcError(400);
+    const post = parsed.data;
+    if (post.origin !== 'live' && !config.fetchImportedLinks) post.urls = [];
+    config.sources.post(post);
+  }
+  const adapter = rpcServer(
+    {
+      '/v1/post': {
+        token: config.adapterToken,
+        run: (body) => guard('adapter', () => post(body, false)),
+      },
+      '/v1/import': {
+        token: config.importToken,
+        run: (body) => guard('adapter', () => post(body, true)),
+      },
+      '/v1/check-reply': {
+        token: config.adapterToken,
+        run: (body) =>
+          guard('adapter', async () => {
+            const check = z
+              .strictObject({ trace: traceId, text: z.string().min(1).max(8000) })
+              .safeParse(body);
+            if (!check.success) throw new RpcError(400);
+            await checkReply(config, check.data.trace, check.data.text);
+          }),
+      },
+    },
+    onDenied('adapter'),
+  );
+  attachTunnel(core, audit);
+  attachTunnel(adapter, audit, config.adapterToken);
+  return { core, adapter };
+}
