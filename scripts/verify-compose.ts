@@ -42,6 +42,9 @@ const probe = `
 `;
 
 export async function verifyDemo(compose: Compose, base: string) {
+  const meta = await fetch(base + '/api/meta');
+  assert.equal(meta.status, 200);
+  assert.equal(((await meta.json()) as { demo?: boolean }).demo, true);
   const trace = randomBytes(16).toString('hex');
   for (const service of ['gate', 'core', 'viewer', 'whatsapp']) {
     // Run the viewer probe through its additional inbound-only entrypoint.
