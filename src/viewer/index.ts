@@ -94,9 +94,9 @@ function fail(res: http.ServerResponse, status: number, error: string, message: 
 
 /**
  * Creates the read-only audit viewer. The caller chooses the port and should listen on a loopback
- * address; requests from other addresses, or naming another host, are refused regardless.
+ * address. In Compose only the loopback-published bridge gateway is additionally trusted.
  */
-export function createViewer(dbPath: string): http.Server {
+export function createViewer(dbPath: string, bridgePeer?: string): http.Server {
   const assets = loadAssets();
   const store = new AuditStore(dbPath);
 
@@ -116,7 +116,10 @@ export function createViewer(dbPath: string): http.Server {
   function handle(req: http.IncomingMessage, res: http.ServerResponse) {
     const address = server.address();
     const port = typeof address === 'object' && address ? address.port : undefined;
-    if (!isLoopbackAddress(req.socket.remoteAddress))
+    if (
+      !isLoopbackAddress(req.socket.remoteAddress) &&
+      !(bridgePeer && req.socket.remoteAddress === bridgePeer)
+    )
       return fail(res, 403, 'forbidden', 'The viewer only answers loopback clients.');
     if (!isLoopbackHost(req.headers.host, port))
       return fail(res, 421, 'misdirected', 'The viewer only answers requests for localhost.');

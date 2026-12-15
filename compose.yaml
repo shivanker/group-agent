@@ -1,0 +1,172 @@
+name: group-agent-${MODE:-demo}
+
+x-service: &service
+  init: true
+  user: '${RUN_AS:-1000:1000}'
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 96
+  mem_limit: 512m
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+  stop_grace_period: 30s
+  logging:
+    driver: local
+    options: { max-size: 5m, max-file: '2' }
+
+x-identity: &identity
+  MODE: ${MODE:-demo}
+  GROUP_ID: ${GROUP_ID:-}
+
+x-settings: &settings
+  <<: *identity
+  SMART_PROVIDER: ${SMART_PROVIDER:-openai}
+  SMART_MODEL: ${SMART_MODEL:-latest}
+  QUICK_PROVIDER: ${QUICK_PROVIDER:-openai}
+  QUICK_MODEL: ${QUICK_MODEL:-latest}
+  TRANSCRIPTION_MODEL: ${TRANSCRIPTION_MODEL:-gpt-transcribe}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+  READ_PAGES: '${READ_PAGES:-true}'
+  WEB_SEARCH: '${WEB_SEARCH:-false}'
+  FETCH_IMPORTED_LINKS: '${FETCH_IMPORTED_LINKS:-false}'
+
+x-health: &health
+  interval: 20s
+  timeout: 5s
+  start_period: 10s
+  start_interval: 1s
+  retries: 3
+
+services:
+  gate:
+    <<: *service
+    build: { context: ., target: gate }
+    restart: unless-stopped
+    network_mode: ${GATE_NETWORK:-none}
+    environment:
+      <<: *settings
+      AUDIT_DAYS: '${AUDIT_DAYS:-30}'
+    secrets: [gate-core, gate-adapter, import, openai, anthropic]
+    volumes:
+      - ./data/${MODE:-demo}/gate:/state
+      - ./data/${MODE:-demo}/audit:/audit
+      - ./data/${MODE:-demo}/ipc/gate-core:/ipc/gate-core
+      - ./data/${MODE:-demo}/ipc/gate-adapter:/ipc/gate-adapter
+    healthcheck:
+      <<: *health
+      test: ['CMD', 'node', 'src/runtime/health.ts', 'gate-core']
+
+  core:
+    <<: *service
+    build: { context: ., target: core }
+    restart: unless-stopped
+    network_mode: none
+    mem_limit: 768m
+    environment: *settings
+    secrets: [gate-core, core, adapter, import]
+    volumes:
+      - ./data/${MODE:-demo}/core:/state
+      - ./data/${MODE:-demo}/ipc/core:/ipc/core
+      - ./data/${MODE:-demo}/ipc/adapter:/ipc/adapter:ro
+      - ./data/${MODE:-demo}/ipc/gate-core:/ipc/gate-core:ro
+    depends_on:
+      gate: { condition: service_healthy }
+    healthcheck:
+      <<: *health
+      test: ['CMD', 'node', 'src/runtime/health.ts', 'core']
+
+  viewer:
+    <<: *service
+    build: { context: ., target: viewer }
+    restart: unless-stopped
+    networks: [viewer]
+    dns: [127.0.0.1]
+    ports: ['127.0.0.1:${VIEWER_PORT:-4663}:${VIEWER_PORT:-4663}']
+    environment: { VIEWER_PORT: '${VIEWER_PORT:-4663}' }
+    volumes: ['./data/${MODE:-demo}/audit:/audit:ro']
+    depends_on:
+      gate: { condition: service_healthy }
+    healthcheck:
+      <<: *health
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:'+process.env.VIEWER_PORT+'/api/meta').then(r=>process.exit(r.ok?0:1))",
+        ]
+
+  whatsapp: &whatsapp
+    <<: *service
+    profiles: [whatsapp]
+    build: { context: ., target: whatsapp }
+    restart: unless-stopped
+    network_mode: none
+    environment: *identity
+    secrets: [gate-adapter, core, adapter]
+    volumes:
+      - ./data/${MODE:-demo}/adapter:/state
+      - ./data/${MODE:-demo}/ipc/core:/ipc/core:ro
+      - ./data/${MODE:-demo}/ipc/adapter:/ipc/adapter
+      - ./data/${MODE:-demo}/ipc/gate-adapter:/ipc/gate-adapter:ro
+    depends_on:
+      core: { condition: service_healthy }
+    healthcheck:
+      <<: *health
+      test: ['CMD', 'node', 'src/runtime/health.ts', 'adapter']
+
+  pair:
+    <<: *whatsapp
+    profiles: [tools]
+    restart: 'no'
+    command: ['src/runtime/whatsapp.ts', 'pair']
+    stdin_open: true
+    tty: true
+    logging: { driver: none }
+    healthcheck: { disable: true }
+
+  replay:
+    <<: *service
+    profiles: [tools]
+    build: { context: ., target: tools }
+    network_mode: none
+    environment: *identity
+    secrets: [gate-adapter, core, adapter]
+    volumes:
+      - ./data/${MODE:-demo}/ipc/core:/ipc/core:ro
+      - ./data/${MODE:-demo}/ipc/adapter:/ipc/adapter
+      - ./data/${MODE:-demo}/ipc/gate-adapter:/ipc/gate-adapter:ro
+    depends_on:
+      core: { condition: service_healthy }
+
+  import:
+    <<: *service
+    profiles: [tools]
+    build: { context: ., target: tools }
+    network_mode: none
+    entrypoint: ['node', 'src/runtime/import-cli.ts']
+    command: []
+    environment:
+      <<: *identity
+      FETCH_IMPORTED_LINKS: '${FETCH_IMPORTED_LINKS:-false}'
+    secrets: [import]
+    volumes:
+      - ./data/${MODE:-demo}/ipc/core:/ipc/core:ro
+      - ./data/${MODE:-demo}/ipc/gate-adapter:/ipc/gate-adapter:ro
+    depends_on:
+      core: { condition: service_healthy }
+
+networks:
+  viewer:
+    driver_opts:
+      com.docker.network.bridge.enable_icc: 'false'
+
+secrets:
+  gate-core: { file: './secrets/${MODE:-demo}/gate-core' }
+  gate-adapter: { file: './secrets/${MODE:-demo}/gate-adapter' }
+  core: { file: './secrets/${MODE:-demo}/core' }
+  adapter: { file: './secrets/${MODE:-demo}/adapter' }
+  import: { file: './secrets/${MODE:-demo}/import' }
+  openai: { file: './secrets/${MODE:-demo}/openai' }
+  anthropic: { file: './secrets/${MODE:-demo}/anthropic' }

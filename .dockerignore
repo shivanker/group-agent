@@ -1,0 +1,15 @@
+**
+!package.json
+!package-lock.json
+!src/
+!src/**/*.ts
+!src/viewer/static/
+!src/viewer/static/*.html
+!src/viewer/static/*.js
+!src/viewer/static/*.css
+!src/viewer/static/*.svg
+!packages/
+!packages/whatsapp/
+!packages/whatsapp/package.json
+!packages/whatsapp/src/
+!packages/whatsapp/src/*.ts
