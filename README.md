@@ -1,0 +1,56 @@
+# Group Agent
+
+A self-hosted assistant for one WhatsApp group. It keeps a searchable record of the conversation, reads shared material and answers **only when directly tagged**.
+
+For example, a voice note proposes Friday. A revised schedule later confirms Monday. When someone tags the agent to ask when the release is, it can cite the confirmation and distinguish it from the earlier proposal. A plain name, a quoted tag or an imported message stays silent.
+
+**Use a consenting test group and a dedicated account for the first live run.** The optional [WhatsApp adapter](packages/whatsapp/README.md) uses the unofficial Baileys library. It has no affiliation with WhatsApp or Meta. Linking a device grants account-wide access and can put the account at risk. Live operation sends selected group content to external providers, even when nobody tags the agent.
+
+## Try it without an account
+
+Use a Linux host with Node 24.14+ in the 24.x line, npm, Docker Engine and a recent Docker Compose plugin. Run as a non-root user with Docker access. The images target x86-64 and ARM64. The first build needs internet access to download dependencies.
+
+```sh
+npm run demo
+```
+
+The demo builds and starts the services, replays synthetic events and prints one cited Monday answer for a repeated tag. It exercises the actual queue, audio conversion, socket APIs, policy gate and viewer. The page, speech, embeddings and chat responses are fixtures. It requires no provider keys or WhatsApp login. The core, replay and demo gate have no external network.
+
+Open the [request viewer](http://127.0.0.1:4663/) on the host. Select a row to follow a trace through its related attempts. To use the viewer remotely, see [private access](docs/operations.md#private-viewer-access). Running the demo again adds another synthetic conversation.
+
+```sh
+npm run verify:compose  # also checks isolation, denied requests, import and restart
+npm run demo:stop       # stops the demo and preserves its private data
+```
+
+## Run it for a real group
+
+Follow the [operator guide](docs/operations.md) for setup, pairing, model selection, backfill, verification and shutdown. Read the [privacy and security boundaries](SECURITY.md) first. Demo and live have separate directories, secrets, networks and ports.
+
+A single always-on Linux machine runs the linked-device connection, local workers and SQLite databases. There is no hosting subscription required by the software. **Live model, embedding and transcription calls can cost money.** Select providers and limits deliberately, particularly before importing history.
+
+## How it works
+
+| Component                             | Responsibility                                                                                                                    | Network access                                       |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| [WhatsApp adapter](packages/whatsapp) | Filters the configured group, persists a delivery queue, resolves attachment handles and spends one reply handle per eligible tag | Two WhatsApp TLS destinations through the gate       |
+| [Core](src/core)                      | Stores revisions and jobs transactionally, enriches files, searches and composes answers                                          | Authenticated local operations over Unix sockets     |
+| [Gate](src/gate)                      | Holds provider keys, enforces URL and DNS policy, checks outgoing links and records redacted attempts                             | Only the live gate can initiate internet connections |
+| [Viewer](src/viewer)                  | Read-only timeline, filters, request details and traces                                                                           | Loopback publication, optional private HTTPS proxy   |
+
+A second worker handles replies while enrichment runs. The core waits up to 90 seconds from a tag for its own or quoted evidence, then reports pending or failed processing. Edits and deletes remove stale evidence from active retrieval and invalidate affected claims. **The source database retains revisions.**
+
+Memory combines SQLite FTS5 with optional exact cosine search and nearby messages. Every 20 accepted originals, a consolidation job can write cited notes on people, projects, decisions and open items. Markdown files under `data/<mode>/core/notes/` are generated from SQLite. A directly tagged `remember this: …` command can save a standing preference. Documents, web pages and model output cannot change permissions.
+
+The [provider guide](docs/models.md) covers independent smart and quick roles, mixed OpenAI and Anthropic deployments, speech and embeddings, and native video versus sampled frames. External search is opt-in. [Benchmark results](docs/benchmark.md) describe memory use and latency with synthetic history.
+
+## Development
+
+```sh
+npm ci --ignore-scripts
+npm run check
+```
+
+The media tests need FFmpeg and ffprobe with the `fd` protocol and an MP3 encoder. See [contributing](CONTRIBUTING.md) for the test layout and review checklist. [PLAN.md](PLAN.md) records the scope. Proactive sending remains out of scope for v1.
+
+[MIT license](LICENSE)
