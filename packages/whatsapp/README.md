@@ -77,8 +77,9 @@ instance per deployment.
   a request marker so the phone's chat and expiry fields survive. A recovery
   with insufficient group or author metadata may therefore be skipped.
   The adapter ignores standalone updates and authenticates encrypted edits
-  directly with the Baileys helper and local group secrets. Missing secrets
-  prevent decryption. Shutdown awaits the Baileys secret store flush before
+  directly with the Baileys helper and local group secrets. An edit cannot
+  supply its own alias for parent lookup. Missing secrets prevent decryption.
+  Shutdown awaits the Baileys secret store flush before
   closing SQLite. A crash or storage failure can still lose pending secrets.
   Baileys can normalize addon keys before the adapter sees them.
 - Commit each accepted revision and its capabilities with an outbox entry.

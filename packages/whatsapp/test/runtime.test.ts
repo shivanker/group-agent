@@ -636,6 +636,28 @@ test('immediate shutdown persists the pending parent secret for an encrypted edi
   assert.equal(second.events.at(-1)?.text, 'https://example.org/restarted');
 });
 
+test('an encrypted edit cannot supply its own alias to reconcile a different parent author', async (t) => {
+  const { socket, events, flush } = offline(t);
+  await socket.upsertMessage(
+    {
+      ...frame,
+      message: { ...frame.message, messageContextInfo: { messageSecret: secret } },
+    },
+    'notify',
+  );
+  await flush();
+  const edit = encryptedEdit('mismatch', 101);
+  const other = '414@s.whatsapp.net';
+  edit.key.participantAlt = other;
+  edit.message!.secretEncryptedMessage!.targetMessageKey = { ...key, participant: other };
+  await socket.upsertMessage(edit, 'notify');
+  await flush();
+  assert.deepEqual(
+    events.map((event) => event.kind),
+    ['message'],
+  );
+});
+
 test('local group aliases resolve an encrypted edit after a PN to LID switch', async (t) => {
   const { socket, events, flush } = offline(t);
   const pn = '414@s.whatsapp.net';

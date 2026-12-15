@@ -82,7 +82,9 @@ export async function decryptEdit(
     return;
   const result = await decryptMessageAddon(
     {
-      key: frame.key,
+      // The helper seeds its author and parent lookup from stanza alternates
+      // before consulting lidMapping. Only use aliases learned on originals.
+      key: { ...frame.key, participantAlt: undefined, remoteJidAlt: undefined },
       message: { secretEncryptedMessage: secret },
       messageTimestamp: frame.messageTimestamp,
     },
