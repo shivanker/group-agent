@@ -1,0 +1,158 @@
+// Host-side configuration and readiness checks. Keep this runnable from a fresh
+// checkout without npm ci. Messages name settings and paths, never their values.
+import { lstatSync, readFileSync } from 'node:fs';
+import { parseEnv } from 'node:util';
+
+export type Mode = 'live' | 'demo';
+
+// Compose substitutes these for blank or missing settings.
+const defaults: Record<string, string> = {
+  SMART_PROVIDER: 'openai',
+  QUICK_PROVIDER: 'openai',
+  SMART_MODEL: 'latest',
+  QUICK_MODEL: 'latest',
+  TRANSCRIPTION_MODEL: 'gpt-transcribe',
+  EMBEDDING_MODEL: 'text-embedding-3-small',
+  READ_PAGES: 'true',
+  WEB_SEARCH: 'false',
+  FETCH_IMPORTED_LINKS: 'false',
+  AUDIT_DAYS: '30',
+};
+const dataDirs =
+  'core gate adapter audit ipc ipc/core ipc/adapter ipc/gate-core ipc/gate-adapter'.split(' ');
+const serviceSecrets = 'core adapter gate-core gate-adapter import members operator'.split(' ');
+const providers = ['openai', 'anthropic'];
+
+// An issue for a missing, redirected, linked, foreign or non-private path.
+function check(path: string, kind: 'directory' | 'file'): string | undefined {
+  try {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat) return `Missing ${path}. Run setup for this mode.`;
+    const shape = kind === 'directory' ? stat.isDirectory() : stat.isFile() && stat.nlink === 1;
+    if (shape && stat.uid === process.getuid?.() && !(stat.mode & 0o077)) return;
+  } catch {
+    return `Cannot inspect ${path}. Check its parent directory permissions.`;
+  }
+  return `Unsafe ${path}: expected a private ${kind} owned by the current user, not a link. Rerun setup to repair permissions.`;
+}
+
+function read(path: string) {
+  try {
+    return readFileSync(path, 'utf8').trim();
+  } catch {
+    return '';
+  }
+}
+
+function validOrigin(value: string) {
+  try {
+    const url = new URL(value);
+    return (
+      url.protocol === 'https:' &&
+      url.origin === value &&
+      /^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(url.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Reads .env.<mode> from the working directory and keeps only settings named in .env.example. */
+export function readConfig(mode: Mode): Record<string, string> {
+  const uid = process.getuid?.(),
+    gid = process.getgid?.();
+  if (!uid || !gid) throw new Error('Use an unprivileged Linux user with Docker access.');
+  const file = '.env.' + mode;
+  const issue = check(file, 'file');
+  if (issue) throw new Error(issue);
+  let env: NodeJS.Dict<string>, known: string[];
+  try {
+    env = parseEnv(readFileSync(file, 'utf8'));
+    known = Object.keys(parseEnv(readFileSync('.env.example', 'utf8')));
+  } catch {
+    throw new Error(`Cannot read ${file} or .env.example. Run this from the project directory.`);
+  }
+  const expect = (ok: boolean, message: string) => {
+    if (!ok) throw new Error(`${file}: ${message}`);
+  };
+  expect(env.MODE === mode, `set MODE=${mode}.`);
+  const network = mode === 'live' ? 'bridge' : 'none';
+  expect(env.GATE_NETWORK === network, `set GATE_NETWORK=${network}.`);
+  expect(env.RUN_AS === `${uid}:${gid}`, `set RUN_AS to the current user's ${uid}:${gid}.`);
+  const port = env.VIEWER_PORT ?? '';
+  expect(
+    /^\d+$/.test(port) && +port >= 1024 && +port <= 65535,
+    'set VIEWER_PORT to a port from 1024 to 65535.',
+  );
+  expect(
+    !env.VIEWER_SERVE_ORIGIN || validOrigin(env.VIEWER_SERVE_ORIGIN),
+    'VIEWER_SERVE_ORIGIN must be blank or one exact https://machine.tailnet.ts.net origin, with an optional port and no trailing slash.',
+  );
+  return Object.fromEntries(
+    known.flatMap((key) => (env[key] === undefined ? [] : [[key, env[key]]])),
+  );
+}
+
+/** Lists what must be fixed before starting services, as actionable messages. */
+export function readiness(mode: Mode, config: Record<string, string>): string[] {
+  const file = '.env.' + mode;
+  const get = (key: string) => config[key] || defaults[key] || '';
+  const issues: string[] = [];
+  const add = (issue: string | undefined) => issue && issues.push(issue);
+
+  if (mode === 'live') {
+    const group = config.GROUP_ID ?? '';
+    if (!group)
+      add(
+        `Set GROUP_ID in ${file} to the exact numeric WhatsApp group JID, such as 123456789@g.us.`,
+      );
+    else if (group.length > 256 || !/^\d+(?:-\d+)?@g\.us$/.test(group))
+      add(
+        `GROUP_ID in ${file} must be a numeric group JID such as 123456789@g.us or 123-456@g.us.`,
+      );
+  }
+  for (const key of ['READ_PAGES', 'WEB_SEARCH', 'FETCH_IMPORTED_LINKS'])
+    if (!['true', 'false'].includes(get(key))) add(`Set ${key} in ${file} to true or false.`);
+  for (const key of ['SMART_PROVIDER', 'QUICK_PROVIDER'])
+    if (!providers.includes(get(key))) add(`Set ${key} in ${file} to openai or anthropic.`);
+  for (const key of ['SMART_MODEL', 'QUICK_MODEL', 'TRANSCRIPTION_MODEL', 'EMBEDDING_MODEL'])
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(get(key)))
+      add(`${key} in ${file} must be a model ID of letters, digits, dots, underscores and dashes.`);
+  const days = get('AUDIT_DAYS');
+  if (!/^\d+$/.test(days) || +days < 1 || +days > 3650)
+    add(`Set AUDIT_DAYS in ${file} to a whole number of days from 1 to 3650.`);
+
+  // Mirrors the gate's startup check, so a missing key is reported before Docker runs.
+  const required = new Set([get('SMART_PROVIDER'), get('QUICK_PROVIDER')]);
+  if (get('TRANSCRIPTION_MODEL') !== 'off' || get('EMBEDDING_MODEL') !== 'off')
+    required.add('openai');
+
+  // Children of a missing or unsafe parent would only repeat its issue.
+  const parents = (base: string) => {
+    const found = [base, `${base}/${mode}`].map((path) => check(path, 'directory'));
+    found.forEach(add);
+    return !found.some(Boolean);
+  };
+  if (parents('data')) for (const dir of dataDirs) add(check(`data/${mode}/${dir}`, 'directory'));
+  if (parents('secrets')) {
+    for (const name of serviceSecrets) {
+      const path = `secrets/${mode}/${name}`;
+      add(
+        check(path, 'file') ??
+          (/^[a-f0-9]{64}$/.test(read(path))
+            ? undefined
+            : `${path} must hold one 64-character lowercase hex secret. Restore it from a backup; setup never replaces existing secrets.`),
+      );
+    }
+    for (const name of providers) {
+      const path = `secrets/${mode}/${name}`;
+      add(
+        check(path, 'file') ??
+          (mode === 'live' && required.has(name) && !read(path)
+            ? `Put the ${name} API key alone on one line in ${path}, or change the provider and model settings in ${file} so ${name} is unused.`
+            : undefined),
+      );
+    }
+  }
+  return issues;
+}
