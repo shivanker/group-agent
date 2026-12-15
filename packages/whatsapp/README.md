@@ -44,8 +44,9 @@ group cannot reopen it. Run only one instance per deployment.
   initial mappings and cause session or decryption failures.
 - Pass only supported group text, captions, structured mentions, IDs, timestamps
   and opaque capabilities to the core. Sender and mention IDs can contain phone
-  numbers. Quotes contribute at most an in-group stanza ID. Ordinary ephemeral
-  messages are ingested, so local retention can outlast WhatsApp's timer.
+  numbers. Quotes contribute at most an in-group stanza ID. Messages marked ephemeral,
+  expiring or view-once are skipped. Avoid groups with disappearing messages
+  since this depends on the metadata WhatsApp delivers.
   Offline appends and phone recovery messages are marked as history and stay
   silent. There is no subscription to bulk history events.
 - Commit each accepted revision and its capabilities with an outbox entry.

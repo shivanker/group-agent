@@ -150,3 +150,20 @@ test('only opaque handles cross the boundary for supported attachments', () => {
     );
   }
 });
+
+test('view-once text and disappearing content cannot become tag or memory events', () => {
+  const original = tag();
+  const flagged = proto.Message.fromObject({
+    extendedTextMessage: {
+      ...original.message!.extendedTextMessage,
+      viewOnce: true,
+    },
+  });
+  const message = proto.Message.decode(proto.Message.encode(flagged).finish());
+  assert.equal(live({ ...base, message }), undefined);
+  assert.equal(live(tag({ expiration: 3600 })), undefined);
+  assert.equal(
+    live({ ...base, message: { ephemeralMessage: { message: original.message } } }),
+    undefined,
+  );
+});

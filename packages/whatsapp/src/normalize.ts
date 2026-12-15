@@ -34,7 +34,9 @@ function unwrap(message?: WAMessageContent | null) {
   // normalizeMessageContent would erase the distinction between edits,
   // statuses, view-once content and ordinary live messages.
   for (let i = 0; message && i < 5; i++) {
-    const wrapper = message.ephemeralMessage ?? message.documentWithCaptionMessage;
+    // Do not convert disappearing messages into permanent group memory.
+    if (message.ephemeralMessage) return;
+    const wrapper = message.documentWithCaptionMessage;
     if (!wrapper) break;
     message = wrapper.message;
   }
@@ -46,9 +48,9 @@ function content(message: WAMessageContent) {
     message.imageMessage ?? message.audioMessage ?? message.videoMessage ?? message.documentMessage;
   const extended = message.extendedTextMessage;
   if (!file && !extended && message.conversation == null) return;
-  if (file && 'viewOnce' in file && file.viewOnce) return;
+  if (extended?.viewOnce || (file && 'viewOnce' in file && file.viewOnce)) return;
   const context = file?.contextInfo ?? extended?.contextInfo;
-  if (context?.isGroupStatus) return;
+  if (context?.isGroupStatus || context?.expiration) return;
   const text =
     (file && 'caption' in file ? file.caption : (extended?.text ?? message.conversation)) ?? '';
   if (!file) return { text, context };
