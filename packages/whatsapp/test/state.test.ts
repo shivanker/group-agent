@@ -264,6 +264,91 @@ test('participant mappings are one-to-one, group local and learned only from acc
   other.close();
 });
 
+test('a compatible alternate can revoke a PN original without authorizing edits or binding aliases', (t) => {
+  const db = openState(temp(t), group);
+  t.after(() => db.close());
+  const queue = messages(db, group);
+  const pn = '111@s.whatsapp.net';
+  const fresh = normalize(group, me, { ...frame, key: { ...key, participant: pn } }, 'live')!;
+  assert.ok(queue.accept(fresh));
+  const reply = fresh.event.replyHandle!;
+  const media = fresh.event.attachments[0]!.handle;
+  const action = proto.Message.ProtocolMessage.Type;
+  function mutate(type: proto.Message.ProtocolMessage.Type, participant?: string) {
+    return queue.accept(
+      normalize(
+        group,
+        me,
+        {
+          ...frame,
+          key: { ...key, id: 'action', participantAlt: pn },
+          message: {
+            protocolMessage: {
+              type,
+              key: { remoteJid: group, id: key.id, participant },
+              editedMessage: { conversation: 'changed' },
+            },
+          },
+        },
+        'live',
+      )!,
+    );
+  }
+  assert.equal(mutate(action.MESSAGE_EDIT, pn), false);
+  assert.equal(mutate(action.REVOKE, '999@lid'), false);
+  assert.deepEqual(queue.media(media), fresh.media);
+  queue.checkReply(reply, fresh.event.timestamp);
+  assert.ok(mutate(action.REVOKE));
+  assert.throws(() => queue.media(media));
+  assert.throws(() => queue.consume(reply, fresh.event.timestamp));
+  assert.equal(queue.alternate(pn), null);
+});
+
+test('a later original joins compatible singletons using the first known sender', (t) => {
+  const pn = '111@s.whatsapp.net';
+  const lid = '33@lid';
+  for (const [first, second] of [
+    [pn, lid],
+    [lid, pn],
+  ] as const) {
+    const dir = temp(t);
+    const db = openState(dir, group);
+    const queue = messages(db, group);
+    function original(id: string, participant: string, participantAlt?: string) {
+      return normalize(
+        group,
+        me,
+        {
+          ...frame,
+          key: { ...key, id, participant, participantAlt },
+          message: {
+            extendedTextMessage: { text: 'hello', contextInfo: { mentionedJid: [second] } },
+          },
+        },
+        'live',
+      )!;
+    }
+    assert.ok(queue.accept(original('first', first)));
+    assert.ok(queue.accept(original('second', second)));
+    assert.equal(queue.accept(original('first', second, first)), false);
+    assert.equal(queue.alternate(first), null);
+    assert.ok(queue.accept(original('joined', second, first)));
+    assert.equal(queue.accept(original('conflict', '999@lid', pn)), false);
+    assert.equal(queue.accept(original('conflict', '999@s.whatsapp.net', lid)), false);
+    for (const sender of [first, second, first]) {
+      const event = queue.next()!;
+      assert.equal(event.senderId, sender);
+      if (event.messageId === 'joined') assert.deepEqual(event.mentions, [first]);
+      queue.ack(event.eventId);
+    }
+    db.close();
+    const restored = openState(dir, group);
+    assert.equal(messages(restored, group).alternate(first), second);
+    assert.equal(messages(restored, group).alternate(second), first);
+    restored.close();
+  }
+});
+
 test('an issued reply expires even if the worker was offline', (t) => {
   const db = openState(temp(t), group);
   t.after(() => db.close());

@@ -58,11 +58,14 @@ instance per deployment.
   participant on accepted group messages. Keep the first known sender ID
   (prefer a linked ID when both arrive together) and use it for later sender
   and mention IDs. Quotes use the original participant address. Conflicting
-  pairs are rejected. Without a verified pair the two addresses stay separate.
+  pairs are rejected. A later original can join two previously separate
+  addresses for future events. Earlier events keep their original IDs.
 - Apply protocol edits only when the stored original author matches the editor
   and any named target participant. This skips edits received before the original
   and edits to older database rows with no saved author. Admin revokes can name
   the original author as target while a different participant sends the action.
+  A compatible pair on a revoke can identify the target for that deletion
+  alone. It cannot establish an alias for edits.
   The adapter relies on WhatsApp to enforce admin privileges.
 - Baileys 7.2.3 can merge a secondary update into a buffered message and
   discard the target chat, status flags and origin. The adapter wraps the

@@ -160,20 +160,21 @@ export const replyWindowMs = 10 * 60_000;
 export function messages(db: DatabaseSync, groupId: string) {
   if (!db.prepare('SELECT 1 FROM account WHERE group_id=?').get(groupId))
     throw new Error('Invalid WhatsApp group scope');
-  const lookup = db.prepare('SELECT * FROM participants WHERE pn=? OR lid=?');
+  const lookup = db.prepare('SELECT * FROM participants WHERE pn=? OR lid=? ORDER BY rowid');
   const find = (jid: string) => lookup.get(jid, jid);
   const canonical = (jid: string) => String(find(jid)?.sender ?? jid);
   function identity(primary: string, alternate?: string) {
-    const known = find(primary);
     const isLid = primary.endsWith('@lid');
     if (alternate && isLid === alternate.endsWith('@lid')) return;
     const pn = isLid ? alternate : primary;
     const lid = isLid ? primary : alternate;
-    const other = alternate ? find(alternate) : undefined;
-    if (known && other && known.sender !== other.sender) return;
-    const prior = known ?? other;
-    if ((pn && prior?.pn && prior.pn !== pn) || (lid && prior?.lid && prior.lid !== lid)) return;
-    return { sender: String(prior?.sender ?? lid ?? primary), pn, lid };
+    // Two rows are compatible only when each knew just one side of the
+    // pair. Preserve the first accepted sender regardless of stanza order.
+    const rows = lookup.all(pn ?? null, lid ?? null);
+    for (const row of rows) {
+      if ((pn && row.pn && row.pn !== pn) || (lid && row.lid && row.lid !== lid)) return;
+    }
+    return { sender: String(rows[0]?.sender ?? lid ?? primary), pn, lid, merge: rows[1]?.sender };
   }
 
   return {
@@ -200,7 +201,14 @@ export function messages(db: DatabaseSync, groupId: string) {
         }
         // An admin revoke names the original participant, not the admin.
         // messages.delete is an independent account action with no such field.
-        if (targetAuthor && author && canonical(targetAuthor) !== author) return false;
+        if (targetAuthor && author && canonical(targetAuthor) !== author) {
+          // A revoke may be the first stanza carrying both addresses. Use
+          // that pair only for this deletion, never as authority for edits.
+          const samePair =
+            (targetAuthor === event.senderId && original === alternate) ||
+            (targetAuthor === alternate && original === event.senderId);
+          if (event.kind !== 'delete' || !samePair) return false;
+        }
 
         // Match core ordering even if a revoke beats the original. Losing
         // revisions can never re-arm spent capabilities or revive stale media.
@@ -229,6 +237,7 @@ export function messages(db: DatabaseSync, groupId: string) {
           );
         if (!result.changes) return false;
         if (event.kind === 'message') {
+          if (actor.merge) db.prepare('DELETE FROM participants WHERE sender=?').run(actor.merge);
           db.prepare(
             `
             INSERT INTO participants(sender,pn,lid) VALUES(?,?,?)
