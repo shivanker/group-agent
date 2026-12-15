@@ -29,3 +29,26 @@ dist/
 coverage/
 *.tsbuildinfo
 .DS_Store
+
+# Exports and attachments accidentally placed outside the private directories
+*.txt
+*.jsonl
+*.ndjson
+*.tar
+*.tar.gz
+*.tgz
+*.pdf
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.gif
+*.mp3
+*.aac
+*.flac
+*.amr
+*.mov
+*.3gp
+*.avi
+*.mkv
+*.crypt[0-9]*
