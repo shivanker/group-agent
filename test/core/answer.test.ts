@@ -181,3 +181,63 @@ test('direct instructions retain priority, note titles are masked and invalid ci
   assert.equal(await answer(memory, memory.claim()!, gate, features), 'Ask a group member.');
   assert.equal(turn, 4);
 });
+
+test('search surfaces late matches even in the sixth attachment, without exposing link values', async (t) => {
+  const memory = memoryFor(t);
+  memory.ingest(
+    message(1, 'Full schedule', {
+      attachments: Array.from({ length: 6 }, (_, index) => ({
+        handle: 'a'.repeat(24) + index,
+        kind: 'audio' as const,
+        mime: 'audio/ogg',
+      })),
+    }),
+  );
+  for (let i = 0; i < 6; i++) {
+    const job = memory.claim()!;
+    const text =
+      i === 5
+        ? 'Intro '.repeat(1050) +
+          '[4:12] Friday is a proposal. https://example.org/file?sig=CANARY ' +
+          'Later '.repeat(300)
+        : 'Early discussion.';
+    memory.enrich(job, text, 'audio-transcript');
+    memory.finish(job);
+  }
+  memory.ingest(question(2, 'When was it proposed?'));
+  let calls = 0;
+  const gate = fakeGate({
+    complete: async ({ prompt }) => {
+      assert.doesNotMatch(prompt, /CANARY/);
+      if (calls++ === 0) return JSON.stringify({ action: 'search_group', query: 'FRIDAY' });
+      const [hit] = JSON.parse(JSON.parse(prompt).history[0].result);
+      assert.equal(hit.attachments.length, 5);
+      assert.match(hit.attachments[0].text, /\[4:12\] Friday is a proposal/);
+      assert.ok(hit.attachments[0].text.length <= 280);
+      return JSON.stringify({ action: 'answer', text: 'Friday at 4:12.', sources: [hit.ref] });
+    },
+  });
+  const reply = await answer(memory, memory.claim()!, gate, features);
+  assert.match(reply, /Friday at 4:12/);
+  assert.match(reply, /Full schedule/);
+});
+
+test('a cited source reports its missing attachment even when it was not quoted', async (t) => {
+  const memory = memoryFor(t);
+  memory.ingest(
+    message(1, 'Confirmed for Monday.', {
+      attachments: [{ kind: 'pdf', mime: 'application/pdf', handle: 'd'.repeat(32) }],
+    }),
+  );
+  memory.fail(memory.claim()!, 'unsupported', false);
+  memory.ingest(question(2, 'When?'));
+  const gate = fakeGate({
+    complete: async ({ prompt }) =>
+      JSON.stringify({
+        action: 'answer',
+        text: 'Monday.',
+        sources: [JSON.parse(prompt).recent[0].ref],
+      }),
+  });
+  assert.match(await answer(memory, memory.claim()!, gate, features), /could not be processed/);
+});

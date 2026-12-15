@@ -127,8 +127,9 @@ export async function answer(
     }
     if (!memory.current(job)) throw new Error('Question changed');
     if (choice.action === 'answer') {
+      let cited: Passage[];
       try {
-        evidence.ids(choice.sources);
+        cited = evidence.passages(choice.sources);
       } catch {
         history.push({ error: 'Unknown sources. Use only the supplied message refs.' });
         continue;
@@ -138,7 +139,9 @@ export async function answer(
         const text = evidence.resolveLinks(
           choice.text.replace(/\bmember-[a-f0-9]{10}\b/gi, 'a group member'),
         );
-        const reply = [text, caveat(relevant), citations.join('\n')].filter(Boolean).join('\n\n');
+        const reply = [text, caveat([...relevant, ...cited]), citations.join('\n')]
+          .filter(Boolean)
+          .join('\n\n');
         if (reply.length <= 8000 && replyUrls(reply)) return reply;
       } catch {
         // Unknown references never escape as model-authored links.
@@ -157,7 +160,8 @@ export async function answer(
           const vector = features.embeddings
             ? await gate.embed(choice.query).catch(() => undefined)
             : undefined;
-          data = memory.search(choice.query, vector, 8).map((item) => evidence.add(item, 1400));
+          const query = choice.query;
+          data = memory.search(query, vector, 8).map((item) => evidence.add(item, 1400, query));
           break;
         }
         case 'lookup_notes': {

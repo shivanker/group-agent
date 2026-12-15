@@ -14,6 +14,24 @@ export function visibleText(text: string, reference?: (url: string) => string) {
   return maskLinks(text, reference).replace(/@\d{5,}(?!\d)/g, '@member');
 }
 
+// Match the same words used for full-text search. Work only on projected
+// text, so clipping cannot expose a fragment of a private URL or mention.
+const words = /[\p{L}\p{N}\p{M}]+/gu;
+function locate(text: string, terms: Set<string>) {
+  if (terms.size) {
+    for (const word of text.matchAll(words)) {
+      if (terms.has(word[0].toLowerCase())) return word.index;
+    }
+  }
+  return -1;
+}
+
+function excerpt(text: string, limit: number, hit: number) {
+  if (text.length <= limit || hit < limit / 2) return clip(text, limit);
+  const start = Math.min(hit - Math.floor(limit / 3), text.length - limit + 1);
+  return clip('…' + text.slice(start), limit);
+}
+
 // A short-lived, per-request map. Never serialize a ChatEvent to a provider:
 // it contains chat identifiers, transport capabilities and mention metadata.
 export class Evidence {
@@ -51,10 +69,18 @@ export class Evidence {
     this.#items.set(ref, item);
     return ref;
   }
-  add(item: Passage, limit = 2400) {
+  add(item: Passage, limit = 2400, query = '') {
     const { event } = item;
     const ref = this.#reference(item);
-    const items = item.derived.slice(0, 5);
+    const terms = new Set(query.toLowerCase().match(words)?.slice(0, 32));
+    const body = this.question(event.text);
+    const items = (terms.size ? item.derived : item.derived.slice(0, 5))
+      .map((part) => {
+        const text = visibleText(part.text);
+        return { path: part.path, text, hit: locate(text, terms) };
+      })
+      .sort((a, b) => Number(b.hit >= 0) - Number(a.hit >= 0))
+      .slice(0, 5);
     return {
       ref,
       time: new Date(event.timestamp).toISOString(),
@@ -62,10 +88,10 @@ export class Evidence {
       kind: event.kind,
       origin: event.origin,
       forwarded: event.forwarded,
-      text: clip(this.question(event.text), limit),
+      text: excerpt(body, limit, locate(body, terms)),
       attachments: items.map((x) => ({
         path: x.path,
-        text: clip(visibleText(x.text), Math.floor(limit / items.length)),
+        text: excerpt(x.text, Math.floor(limit / items.length), x.hit),
       })),
       pending: item.pending,
       failed: item.failed,
@@ -84,16 +110,15 @@ export class Evidence {
       refs,
     };
   }
+  passages(refs: string[]) {
+    return [...new Set(refs)].map((ref) => {
+      const item = this.#items.get(ref);
+      if (!item) throw new Error('Unknown evidence');
+      return item;
+    });
+  }
   ids(refs: string[]) {
-    return [
-      ...new Set(
-        refs.map((ref) => {
-          const item = this.#items.get(ref);
-          if (!item) throw new Error('Unknown evidence');
-          return item.event.messageId;
-        }),
-      ),
-    ];
+    return this.passages(refs).map((item) => item.event.messageId);
   }
   citations(refs: string[]) {
     const unique = [...new Set(refs)];
