@@ -71,7 +71,8 @@ test('only eligible live tags get priority, and historical links require opt-in'
   );
   db.ingest(event(11, tag));
   assert.equal(db.claim()?.event.messageId, 'm11');
-  assert.equal(db.claim()?.kind, 'links');
+  assert.equal(db.claim()?.url, 'http://example.org');
+  assert.equal(db.claim()?.url, 'HTTPS://example.org');
   assert.equal(db.claim(), undefined);
   const enabled = fixture(t, { fetchImportedLinks: true }).db;
   enabled.ingest(event(1, { ...tag, origin: 'import', text: 'https://example.org' }));
@@ -229,4 +230,30 @@ test('a crash between durable result and finish does not repeat provider work', 
   const again = open();
   assert.equal(again.claim(), undefined);
   assert.equal(again.search('', [1, 0])[0]?.derived[0]?.text, 'schedule');
+});
+
+test('each distinct posted URL has independent status, while disabled reads and our own replies stay silent', (t) => {
+  const { db } = fixture(t);
+  const text = 'https://example.org/a https://example.org/b https://example.org/a';
+  db.ingest(event(1, { text }));
+  assert.equal(db.get('m1')?.pending, 2);
+  const first = db.claim()!;
+  db.enrich(first, 'Monday', 'page 1');
+  db.finish(first);
+  db.fail(db.claim()!, 'unavailable', false);
+  assert.equal(db.get('m1')?.failed, 1);
+  assert.equal(db.search('Monday')[0]?.event.messageId, 'm1');
+  db.ingest(event(2, { text, fromMe: true }));
+  assert.equal(db.claim(), undefined);
+  const disabled = fixture(t, { pages: false }).db;
+  disabled.ingest(event(3, { text }));
+  assert.equal(disabled.claim(), undefined);
+});
+test('a backlog yields independent consolidation windows', (t) => {
+  const { db } = fixture(t);
+  for (let n = 1; n <= 40; n++) db.ingest(event(n));
+  assert.ok(db.seen('e20'));
+  assert.equal(db.seen('e41'), false);
+  assert.equal(db.through(db.claim()!.event.eventId, 20)[0]?.event.messageId, 'm1');
+  assert.equal(db.through(db.claim()!.event.eventId, 20)[0]?.event.messageId, 'm21');
 });

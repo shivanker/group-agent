@@ -21,6 +21,7 @@ export type Options = {
   groupId: string;
   embeddings: boolean;
   fetchImportedLinks: boolean;
+  pages?: boolean;
 };
 
 export function openStore({
@@ -28,6 +29,7 @@ export function openStore({
   groupId,
   embeddings,
   fetchImportedLinks,
+  pages = true,
 }: Options): DatabaseSync {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const file = join(dataDir, 'memory.sqlite');
@@ -96,6 +98,7 @@ export function openStore({
           source INTEGER NOT NULL REFERENCES events(id),
           kind TEXT NOT NULL,
           attachment INTEGER,
+          url TEXT,
           priority INTEGER NOT NULL,
           status TEXT NOT NULL DEFAULT 'queued',
           attempts INTEGER NOT NULL DEFAULT 0,
@@ -119,6 +122,9 @@ export function openStore({
       if (!embeddings)
         db.exec(`UPDATE jobs SET status='cancelled',reason='Embeddings disabled'
         WHERE status='queued' AND kind='embed'`);
+      if (!pages)
+        db.exec(`UPDATE jobs SET status='cancelled',reason='Page reading disabled'
+        WHERE status='queued' AND kind='links'`);
       if (!fetchImportedLinks)
         db.exec(`UPDATE jobs SET status='cancelled',reason='Historical links disabled'
         WHERE status='queued' AND kind='links' AND EXISTS (

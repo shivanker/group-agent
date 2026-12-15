@@ -6,6 +6,7 @@ import {
   type Attachment,
   type ChatEvent,
 } from '../../shared/event.ts';
+import { postedUrls } from '../../shared/links.ts';
 import { projectNotes, readNotes, saveNote, type Note } from './notes.ts';
 import { find, indexPassage, unitVector } from './search.ts';
 import { maxAttempts, openStore, transaction, type Options } from './store.ts';
@@ -17,6 +18,7 @@ export type Job = {
   kind: 'attachment' | 'links' | 'embed' | 'reply' | 'consolidate';
   event: ChatEvent;
   attachment?: Attachment;
+  url?: string;
   attempts: number;
 };
 
@@ -120,22 +122,29 @@ export class Memory {
         return true;
       }
       indexPassage(db, source, event.text);
-      const add = (job: Job['kind'], attachment: number | null = null) => {
+      const add = (
+        job: Job['kind'],
+        attachment: number | null = null,
+        url: string | null = null,
+      ) => {
         const priority = job === 'reply' ? 0 : job === 'consolidate' ? 2 : 1;
-        db.prepare('INSERT INTO jobs(source,kind,attachment,priority) VALUES(?,?,?,?)').run(
+        db.prepare('INSERT INTO jobs(source,kind,attachment,priority,url) VALUES(?,?,?,?,?)').run(
           source,
           job,
           attachment,
           priority,
+          url,
         );
       };
       if (isDirectTag(event) && event.replyHandle) add('reply');
       event.attachments.forEach((_, index) => add('attachment', index));
       if (
-        (event.origin === 'live' || this.#options.fetchImportedLinks) &&
-        /https?:\/\//i.test(event.text)
-      )
-        add('links');
+        this.#options.pages !== false &&
+        !event.fromMe &&
+        (event.origin === 'live' || this.#options.fetchImportedLinks)
+      ) {
+        for (const url of postedUrls(event.text)) add('links', null, url);
+      }
       if (this.#options.embeddings && (event.text.trim() || event.attachments.length)) add('embed');
       if (invalidated) add('consolidate');
       if (kind === 'message') {
@@ -168,7 +177,7 @@ export class Memory {
       // can proceed, including any urgent tagged reply.
       const row = db
         .prepare(
-          `SELECT j.id,j.kind,j.attachment,j.attempts,e.payload
+          `SELECT j.id,j.kind,j.attachment,j.url,j.attempts,e.payload
         FROM jobs j JOIN active e ON j.source=e.id
         WHERE j.status='queued' AND j.ready<=?
           AND (j.kind!='embed' OR NOT EXISTS (
@@ -185,6 +194,7 @@ export class Memory {
         kind: row.kind as Job['kind'],
         event,
         attempts: Number(row.attempts) + 1,
+        ...(typeof row.url === 'string' ? { url: row.url } : {}),
         ...(row.attachment === null
           ? {}
           : { attachment: event.attachments[Number(row.attachment)] }),
@@ -266,6 +276,23 @@ export class Memory {
         passage.derived.push({ text: item.text, path: String(item.path) });
     }
     return passage;
+  }
+
+  // Anchor each periodic pass to its own ingestion batch. A backlog must
+  // not make every consolidation job repeatedly read the last 20 messages.
+  through(eventId: string, limit: number): Passage[] {
+    return this.#db
+      .prepare(
+        `SELECT message_id FROM active
+       WHERE id <= (SELECT id FROM events WHERE event_id=?) ORDER BY id DESC LIMIT ?`,
+      )
+      .all(eventId, limit)
+      .map((row) => this.get(String(row.message_id))!)
+      .reverse();
+  }
+
+  seen(eventId: string): boolean {
+    return !!this.#db.prepare('SELECT 1 FROM events WHERE event_id=?').get(eventId);
   }
 
   recent(limit: number): Passage[] {
