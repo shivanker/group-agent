@@ -14,10 +14,10 @@ async function rejectsWith(promise: Promise<unknown>, code: string) {
 }
 
 test('a tool that runs too long is killed', async () => {
-  const started = Date.now();
+  const started = performance.now();
   const forever = ['-e', 'setInterval(() => {}, 1000)'];
   await rejectsWith(runTool(node, forever, { timeoutMs: 200, maxOutputBytes: 1024 }), 'timeout');
-  assert.ok(Date.now() - started < 5000);
+  assert.ok(performance.now() - started < 5000);
 });
 
 test('a tool that writes too much is killed', async () => {

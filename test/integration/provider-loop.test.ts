@@ -405,8 +405,8 @@ async function stack(
     async untilReplies(count: number, timeoutMs = 10_000) {
       const stop = new AbortController();
       const workers = runWorkers(worker, stop.signal);
-      const deadline = Date.now() + timeoutMs;
-      while (replies.length < count && Date.now() < deadline) await delay(20);
+      const deadline = performance.now() + timeoutMs;
+      while (replies.length < count && performance.now() < deadline) await delay(20);
       // Leave room for a duplicate reply to surface before stopping.
       await delay(150);
       stop.abort();
@@ -700,6 +700,27 @@ test('untagged, quoted, forwarded, own, historical, edited and deleted tags stay
   );
   assert.equal(s.smartCalls().length, 1);
   assert.deepEqual(s.unexpected, []);
+});
+
+test('a clock adjustment during a provider retry does not end the reply check early', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const now = Date.now;
+  let offset = 0;
+  t.mock.method(Date, 'now', () => now() + offset);
+  let calls = 0;
+  const s = await stack(t, directions[0]!.env, {
+    script: (call) =>
+      ++calls === 1
+        ? { wire: nativeToolCall(call.vendor, call.model) }
+        : '{"action":"answer","text":"Monday."}',
+  });
+  await s.submit(s.tag(BOB, '@447700900999 when is the release?'));
+  const waiting = s.untilReplies(1);
+  // A resumed guest can resynchronize its clock between two worker turns.
+  offset = 11 * 60_000;
+  await waiting;
+  assert.equal(calls, 2);
+  assert.equal(s.replies[0]!.text, 'Monday.');
 });
 
 for (const direction of directions) {
