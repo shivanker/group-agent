@@ -485,3 +485,33 @@ test('reports a missing database or table and recovers once it appears', async (
   const emptyMeta = await request('/api/meta', { target: viewer });
   assert.equal(JSON.parse(emptyMeta.body).newest.id, 1);
 });
+
+test('accepts just the configured HTTPS Serve origin and keeps foreign hosts and origins out', async (t) => {
+  const host = 'machine.example.ts.net:4663';
+  const origin = 'https://' + host;
+  for (const input of [
+    '*',
+    'http://' + host,
+    'https://*.example.ts.net',
+    'https://example.org',
+    origin + '/path',
+    origin + '?key=secret',
+    'https://user@' + host,
+  ]) {
+    assert.throws(() => createViewer(dbPath, { serveOrigin: input }));
+  }
+  assert.equal((await request('/', { headers: { host } })).status, 421);
+  const target = createViewer(dbPath, { serveOrigin: origin });
+  await new Promise<void>((resolve) => target.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => target.close(resolve)));
+  const status = async (headers: Record<string, string>) =>
+    (await request('/api/meta', { target, headers })).status;
+  assert.equal(await status({ host, origin, 'sec-fetch-site': 'same-origin' }), 200);
+  assert.equal(await status({ host }), 200);
+  assert.equal(await status({ host: 'machine.example.ts.net:8443' }), 421);
+  assert.equal(await status({ host: 'other.example.ts.net:4663', 'x-forwarded-host': host }), 421);
+  assert.equal(await status({ host, origin: 'http://' + host }), 403);
+  assert.equal(await status({ host, 'sec-fetch-site': 'cross-site' }), 403);
+  assert.equal(await status({ origin }), 403);
+  assert.equal(await status({}), 200);
+});

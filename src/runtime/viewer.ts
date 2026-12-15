@@ -14,6 +14,9 @@ const hex = route?.[2];
 if (!hex || !/^[A-Fa-f0-9]{8}$/.test(hex) || hex === '00000000')
   throw new Error('Missing private viewer bridge');
 const gateway = Buffer.from(hex, 'hex').reverse().join('.');
-const viewer = createViewer('/audit/requests.sqlite', gateway);
+const viewer = createViewer('/audit/requests.sqlite', {
+  bridgePeer: gateway,
+  serveOrigin: process.env.VIEWER_SERVE_ORIGIN,
+});
 viewer.listen(port, '0.0.0.0', () => console.info('Request viewer ready on loopback port', port));
 process.on('SIGTERM', () => viewer.close());

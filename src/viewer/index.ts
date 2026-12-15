@@ -96,8 +96,21 @@ function fail(res: http.ServerResponse, status: number, error: string, message: 
 /**
  * Creates the read-only audit viewer. The caller chooses the port and should listen on a loopback
  * address. In Compose only the loopback-published bridge gateway is additionally trusted.
+ * A private Serve origin is an explicit single host and port, never a wildcard.
  */
-export function createViewer(dbPath: string, bridgePeer?: string): http.Server {
+export function createViewer(
+  dbPath: string,
+  { bridgePeer, serveOrigin }: { bridgePeer?: string; serveOrigin?: string } = {},
+): http.Server {
+  const serve = serveOrigin ? new URL(serveOrigin) : undefined;
+  if (
+    serve &&
+    (serve.protocol !== 'https:' ||
+      serve.origin !== serveOrigin ||
+      !/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(serve.hostname))
+  ) {
+    throw new Error('Expected one exact Tailscale Serve HTTPS origin');
+  }
   const assets = loadAssets();
   const store = new AuditStore(dbPath);
 
@@ -122,8 +135,9 @@ export function createViewer(dbPath: string, bridgePeer?: string): http.Server {
       !(bridgePeer && req.socket.remoteAddress === bridgePeer)
     )
       return fail(res, 403, 'forbidden', 'The viewer only answers loopback clients.');
-    if (!isLoopbackHost(req.headers.host, port))
-      return fail(res, 421, 'misdirected', 'The viewer only answers requests for localhost.');
+    const viaServe = serve && req.headers.host === serve.host;
+    if (!viaServe && !isLoopbackHost(req.headers.host, port))
+      return fail(res, 421, 'misdirected', 'The viewer does not recognize this host.');
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       return send(
         res,
@@ -144,7 +158,8 @@ export function createViewer(dbPath: string, bridgePeer?: string): http.Server {
     const origin = req.headers.origin;
     // Data never leaves to other origins, including other localhost ports. Opening the page
     // itself from a link elsewhere is fine; it carries no data until its own scripts ask.
-    const foreignOrigin = origin !== undefined && origin !== `http://${req.headers.host}`;
+    const expectedOrigin = viaServe ? serve.origin : `http://${req.headers.host}`;
+    const foreignOrigin = origin !== undefined && origin !== expectedOrigin;
     const foreignSite = site !== undefined && site !== 'same-origin' && site !== 'none';
     if (foreignOrigin || (foreignSite && (isApi || req.headers['sec-fetch-mode'] !== 'navigate')))
       return fail(res, 403, 'cross_origin', 'Cross-origin requests are not allowed.');
