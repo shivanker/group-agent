@@ -1,0 +1,177 @@
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import {
+  chmodSync,
+  copyFileSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { readConfig, readiness, type Mode } from '../../scripts/ops/config.ts';
+
+const uid = process.getuid?.(),
+  gid = process.getgid?.();
+const skip = !uid || !gid ? 'Checks require a non-root Linux user' : false;
+const secret = randomBytes(32).toString('hex');
+
+// A synthetic deployment in a temporary working directory, never the operator's checkout.
+function fixture(t: TestContext, mode: Mode) {
+  const cwd = process.cwd();
+  const root = mkdtempSync(join(tmpdir(), 'agent-config-'));
+  t.after(() => {
+    process.chdir(cwd);
+    rmSync(root, { recursive: true, force: true });
+  });
+  copyFileSync(new URL('../../.env.example', import.meta.url), join(root, '.env.example'));
+  process.chdir(root);
+  const env = (changes: Record<string, string | undefined> = {}) => {
+    const settings = {
+      MODE: mode,
+      RUN_AS: `${uid}:${gid}`,
+      GATE_NETWORK: mode === 'live' ? 'bridge' : 'none',
+      GROUP_ID: '',
+      VIEWER_PORT: '4664',
+      VIEWER_SERVE_ORIGIN: '',
+      ...changes,
+    };
+    const lines = Object.entries(settings).flatMap(([k, v]) =>
+      v === undefined ? [] : [k + '=' + v],
+    );
+    writeFileSync('.env.' + mode, lines.join('\n') + '\n', { mode: 0o600 });
+  };
+  env();
+  for (const base of ['data', 'secrets'])
+    mkdirSync(base + '/' + mode, { recursive: true, mode: 0o700 });
+  for (const dir of ['core', 'gate', 'adapter', 'audit', 'ipc/core', 'ipc/adapter'])
+    mkdirSync(`data/${mode}/${dir}`, { recursive: true, mode: 0o700 });
+  for (const dir of ['ipc/gate-core', 'ipc/gate-adapter'])
+    mkdirSync(`data/${mode}/${dir}`, { mode: 0o700 });
+  const write = (name: string, value: string) =>
+    writeFileSync(`secrets/${mode}/${name}`, value, { mode: 0o600 });
+  for (const name of [
+    'core',
+    'adapter',
+    'gate-core',
+    'gate-adapter',
+    'import',
+    'members',
+    'operator',
+  ])
+    write(name, randomBytes(32).toString('hex') + '\n');
+  for (const name of ['openai', 'anthropic']) write(name, '');
+  return { env, write, check: () => readiness(mode, readConfig(mode)) };
+}
+
+test('a prepared demo is ready and passes on only known settings', { skip }, (t) => {
+  const { env, check } = fixture(t, 'demo');
+  env({ NODE_OPTIONS: '--require=evil.js', VIEWER_SERVE_ORIGIN: 'https://box.tail1.ts.net:4663' });
+  const config = readConfig('demo');
+  assert.equal(config.NODE_OPTIONS, undefined);
+  assert.equal(config.VIEWER_SERVE_ORIGIN, 'https://box.tail1.ts.net:4663');
+  assert.deepEqual(check(), []);
+});
+
+test('setup errors are rejected without echoing values', { skip }, (t) => {
+  const { env } = fixture(t, 'live');
+  const cases: [Record<string, string | undefined>, RegExp][] = [
+    [{ MODE: undefined }, /set MODE=live/],
+    [{ MODE: 'demo' }, /set MODE=live/],
+    [{ GATE_NETWORK: 'host' }, /set GATE_NETWORK=bridge/],
+    [{ RUN_AS: '0:0' }, /set RUN_AS/],
+    [{ VIEWER_PORT: '80' }, /VIEWER_PORT/],
+    [{ VIEWER_PORT: '4664x' }, /VIEWER_PORT/],
+    [{ VIEWER_SERVE_ORIGIN: 'https://box.tail1.ts.net/' }, /VIEWER_SERVE_ORIGIN/],
+    [{ VIEWER_SERVE_ORIGIN: 'http://box.tail1.ts.net' }, /VIEWER_SERVE_ORIGIN/],
+    [{ VIEWER_SERVE_ORIGIN: 'https://box.tail1.ts.net:443' }, /VIEWER_SERVE_ORIGIN/],
+    [{ VIEWER_SERVE_ORIGIN: 'https://example.org' }, /VIEWER_SERVE_ORIGIN/],
+  ];
+  for (const [changes, message] of cases) {
+    env(changes);
+    assert.throws(() => readConfig('live'), message, JSON.stringify(changes));
+    assert.throws(
+      () => readConfig('live'),
+      (error: Error) => {
+        for (const value of Object.values(changes))
+          if (value && value !== 'demo') assert.equal(error.message.includes(value), false);
+        return true;
+      },
+    );
+  }
+  assert.throws(() => readConfig('demo'), /Missing \.env\.demo\. Run setup/);
+  env();
+  chmodSync('.env.live', 0o644);
+  assert.throws(() => readConfig('live'), /Unsafe \.env\.live/);
+});
+
+test('live readiness requires a group and the keys the gate needs', { skip }, (t) => {
+  const { env, write, check } = fixture(t, 'live');
+  assert.deepEqual(readConfig('live').GROUP_ID, '');
+  assert.deepEqual(check(), [
+    'Set GROUP_ID in .env.live to the exact numeric WhatsApp group JID, such as 123456789@g.us.',
+    'Put the openai API key alone on one line in secrets/live/openai, or change the provider and model settings in .env.live so openai is unused.',
+  ]);
+  env({ GROUP_ID: 'Family chat' });
+  write('openai', secret + '\n');
+  assert.equal(check().length, 1);
+  assert.match(check()[0]!, /GROUP_ID in \.env\.live must be a numeric group JID/);
+  env({ GROUP_ID: '123456-789@g.us', QUICK_PROVIDER: 'anthropic' });
+  assert.match(check().join(), /anthropic API key/);
+  env({
+    GROUP_ID: '123456@g.us',
+    SMART_PROVIDER: 'anthropic',
+    QUICK_PROVIDER: 'anthropic',
+    TRANSCRIPTION_MODEL: 'off',
+    EMBEDDING_MODEL: 'off',
+  });
+  write('openai', '');
+  write('anthropic', secret);
+  assert.deepEqual(check(), []);
+});
+
+test('readiness reports invalid settings and unsafe storage without values', { skip }, (t) => {
+  const { env, write, check } = fixture(t, 'demo');
+  env({
+    READ_PAGES: 'yes',
+    SMART_PROVIDER: 'gemini',
+    QUICK_MODEL: '../model',
+    AUDIT_DAYS: '0',
+  });
+  write('operator', secret.toUpperCase());
+  write('members', '');
+  rmSync('data/demo/ipc/gate-core', { recursive: true });
+  symlinkSync(tmpdir(), 'data/demo/ipc/gate-core');
+  chmodSync('data/demo/audit', 0o755);
+  linkSync('secrets/demo/core', 'core-copy');
+  rmSync('secrets/demo/anthropic');
+  const issues = check();
+  for (const pattern of [
+    /READ_PAGES/,
+    /SMART_PROVIDER/,
+    /QUICK_MODEL/,
+    /AUDIT_DAYS/,
+    /secrets\/demo\/operator must hold/,
+    /secrets\/demo\/members must hold/,
+    /Unsafe data\/demo\/ipc\/gate-core/,
+    /Unsafe data\/demo\/audit/,
+    /Unsafe secrets\/demo\/core/,
+    /Missing secrets\/demo\/anthropic/,
+  ])
+    assert.equal(issues.filter((issue) => pattern.test(issue)).length, 1, String(pattern));
+  assert.equal(issues.length, 10);
+  assert.doesNotMatch(
+    issues.join(),
+    new RegExp(`${secret}|yes|gemini|\\.\\./model|${tmpdir()}`, 'i'),
+  );
+
+  rmSync('secrets', { recursive: true });
+  assert.deepEqual(
+    check().filter((issue) => issue.includes('secrets')),
+    ['Missing secrets. Run setup for this mode.', 'Missing secrets/demo. Run setup for this mode.'],
+  );
+});
