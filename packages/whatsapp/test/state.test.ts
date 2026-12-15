@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { proto, type WAMessageKey } from 'baileys';
 import { authentication, messages, openState } from '../src/state.ts';
 import { deletion, normalize } from '../src/normalize.ts';
 
@@ -128,3 +129,109 @@ async function collect(ids: AsyncIterable<string>) {
   for await (const id of ids) result.push(id);
   return result;
 }
+
+test('only the original group author can edit, even across restart and address changes', (t) => {
+  const dir = temp(t);
+  const db = openState(dir, group);
+  const pn = '111@s.whatsapp.net';
+  const lid = '33@lid';
+  const original = { ...key, participant: '111:4@s.whatsapp.net', participantAlt: lid };
+  const initial = messages(db, group);
+  const fresh = normalize(group, me, { ...frame, key: original }, 'live')!;
+  assert.ok(initial.accept(fresh));
+  assert.equal(initial.next()?.senderId, lid);
+  initial.ack(fresh.event.eventId);
+  db.close();
+
+  const again = openState(dir, group);
+  t.after(() => again.close());
+  const queue = messages(again, group);
+  assert.equal(queue.alternate(pn), lid);
+  assert.equal(queue.alternate(lid), pn);
+  const action = proto.Message.ProtocolMessage.Type;
+  function mutate(
+    actor: WAMessageKey,
+    target: WAMessageKey,
+    type: proto.Message.ProtocolMessage.Type = action.MESSAGE_EDIT,
+  ) {
+    const incoming = normalize(
+      group,
+      me,
+      {
+        key: { ...key, ...actor, id: 'mutation' },
+        messageTimestamp: 10,
+        message: {
+          protocolMessage: { type, key: target, editedMessage: { conversation: 'changed' } },
+        },
+      },
+      'live',
+    )!;
+    return queue.accept(incoming);
+  }
+  const intruder = { participant: '555@lid' };
+  assert.equal(mutate(intruder, key), false);
+  assert.equal(mutate(intruder, { ...key, ...intruder }), false);
+  assert.equal(mutate({ ...intruder, participantAlt: pn }, key), false);
+  assert.equal(mutate({ participant: '33@s.whatsapp.net' }, key), false);
+  assert.equal(mutate(key, { ...key, ...intruder }), false);
+  assert.equal(mutate(key, { ...key, id: 'missing' }), false);
+  assert.equal(mutate(intruder, { ...key, ...intruder }, action.REVOKE), false);
+  assert.equal(mutate(intruder, { id: key.id }, action.REVOKE), false);
+  assert.equal(queue.next(), undefined);
+  assert.deepEqual(queue.media(fresh.event.attachments[0]!.handle), fresh.media);
+  assert.deepEqual(queue.consume(fresh.event.replyHandle!), {
+    id: key.id,
+    participant: original.participant,
+  });
+  assert.ok(mutate({ participant: lid, participantAlt: pn }, { ...key, participant: pn }));
+  const edit = queue.next()!;
+  assert.equal(edit.senderId, lid);
+  assert.equal(edit.kind, 'edit');
+  queue.ack(edit.eventId);
+  assert.throws(() => queue.media(fresh.event.attachments[0]!.handle));
+  assert.ok(mutate(intruder, key, action.REVOKE));
+  assert.equal(queue.next()?.kind, 'delete');
+  assert.equal(queue.next()?.senderId, intruder.participant);
+});
+
+test('participant mappings are one-to-one, group local and learned only from accepted originals', (t) => {
+  const db = openState(temp(t), group);
+  t.after(() => db.close());
+  const queue = messages(db, group);
+  const pn = '111@s.whatsapp.net';
+  const lid = '33@lid';
+  function accept(id: string, participant: string, participantAlt?: string) {
+    return queue.accept(
+      normalize(
+        group,
+        me,
+        {
+          key: { ...key, id, participant, participantAlt },
+          messageTimestamp: 1,
+          message: { extendedTextMessage: { text: 'hello', contextInfo: { mentionedJid: [lid] } } },
+        },
+        'live',
+      )!,
+    );
+  }
+  assert.ok(accept('first', pn));
+  assert.equal(accept('first', pn, '66@lid'), false);
+  assert.equal(queue.alternate(pn), null);
+  assert.ok(accept('second', lid, pn));
+  assert.ok(accept('third', pn, lid));
+  assert.ok(accept('fourth', lid));
+  assert.equal(accept('conflict', '112@s.whatsapp.net', lid), false);
+  assert.equal(accept('conflict', pn, '112@lid'), false);
+  assert.equal(accept('same', lid, '112@lid'), false);
+  for (const id of ['first', 'second', 'third', 'fourth']) {
+    const event = queue.next()!;
+    assert.equal(event.messageId, id);
+    assert.equal(event.senderId, pn);
+    if (id !== 'first') assert.deepEqual(event.mentions, [pn]);
+    queue.ack(event.eventId);
+  }
+  assert.equal(queue.next(), undefined);
+  const other = openState(temp(t), '100@g.us');
+  assert.equal(messages(other, '100@g.us').alternate(lid), null);
+  other.close();
+});

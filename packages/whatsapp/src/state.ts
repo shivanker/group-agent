@@ -11,7 +11,7 @@ import {
   type SignalKeyStore,
 } from 'baileys';
 import { eventSchema, type ChatEvent } from '../../../src/shared/event.ts';
-import type { Incoming, MediaRef } from './normalize.ts';
+import { user, type Incoming, type MediaRef } from './normalize.ts';
 
 function transaction<T>(db: DatabaseSync, work: () => T): T {
   db.exec('BEGIN IMMEDIATE');
@@ -64,6 +64,9 @@ export function openState(dataDir: string, groupId: string) {
       CREATE TABLE IF NOT EXISTS current (
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, timestamp INTEGER NOT NULL, event TEXT NOT NULL,
         participant TEXT, reply TEXT UNIQUE, media TEXT UNIQUE, reference TEXT
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS participants (
+        sender TEXT PRIMARY KEY, pn TEXT UNIQUE, lid TEXT UNIQUE
       ) STRICT;
       CREATE TABLE IF NOT EXISTS outbox (
         seq INTEGER PRIMARY KEY, event TEXT UNIQUE NOT NULL, payload TEXT NOT NULL
@@ -152,11 +155,49 @@ const digest = (handle: string) => createHash('sha256').update(handle).digest('h
 export function messages(db: DatabaseSync, groupId: string) {
   if (!db.prepare('SELECT 1 FROM account WHERE group_id=?').get(groupId))
     throw new Error('Invalid WhatsApp group scope');
+  const lookup = db.prepare('SELECT * FROM participants WHERE pn=? OR lid=?');
+  const find = (jid: string) => lookup.get(jid, jid);
+  const canonical = (jid: string) => String(find(jid)?.sender ?? jid);
+  function identity(primary: string, alternate?: string) {
+    const known = find(primary);
+    const isLid = primary.endsWith('@lid');
+    if (alternate && isLid === alternate.endsWith('@lid')) return;
+    const pn = isLid ? alternate : primary;
+    const lid = isLid ? primary : alternate;
+    const other = alternate ? find(alternate) : undefined;
+    if (known && other && known.sender !== other.sender) return;
+    const prior = known ?? other;
+    if ((pn && prior?.pn && prior.pn !== pn) || (lid && prior?.lid && prior.lid !== lid)) return;
+    return { sender: String(prior?.sender ?? lid ?? primary), pn, lid };
+  }
+
   return {
-    accept({ event, media }: Incoming) {
+    alternate(jid: string) {
+      const row = find(jid);
+      const other = jid.endsWith('@lid') ? row?.pn : row?.lid;
+      return other ? String(other) : null;
+    },
+    accept({ event, media, participant, alternate, targetAuthor }: Incoming) {
       if (event.groupId !== groupId) throw new Error('Invalid WhatsApp event scope');
       return transaction(db, () => {
-        // Match core ordering even if a revoke/edit beats the original. Losing
+        // Only accepted group originals can bind a pair of stanza addresses.
+        // Never learn from a quoted key, protocol payload or claimed editor.
+        const actor = identity(event.senderId, alternate);
+        if (!actor) return false;
+        const current = db
+          .prepare('SELECT participant FROM current WHERE id=?')
+          .get(event.messageId);
+        const original = current?.participant && user(String(current.participant));
+        const author = original && canonical(original);
+        if (event.kind === 'edit') {
+          // A missing original (including legacy rows with no author) is no proof.
+          if (!author || canonical(event.senderId) !== author) return false;
+        }
+        // An admin revoke names the original participant, not the admin.
+        // messages.delete is an independent account action with no such field.
+        if (targetAuthor && author && canonical(targetAuthor) !== author) return false;
+
+        // Match core ordering even if a revoke beats the original. Losing
         // revisions can never re-arm spent capabilities or revive stale media.
         const result = db
           .prepare(
@@ -164,7 +205,7 @@ export function messages(db: DatabaseSync, groupId: string) {
           INSERT INTO current(id,kind,timestamp,event,participant,reply,media,reference)
           VALUES(?,?,?,?,?,?,?,?)
           ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,timestamp=excluded.timestamp,event=excluded.event,
-            participant=excluded.participant,reply=excluded.reply,media=excluded.media,reference=excluded.reference
+            reply=excluded.reply,media=excluded.media,reference=excluded.reference
           WHERE current.kind!='delete' AND (excluded.kind='delete' OR
             (excluded.kind='edit' AND (current.kind='message' OR
               (excluded.timestamp,excluded.event)>(current.timestamp,current.event))))
@@ -176,15 +217,27 @@ export function messages(db: DatabaseSync, groupId: string) {
             event.kind,
             event.timestamp,
             event.eventId,
-            event.replyHandle ? event.senderId : null,
+            participant ?? null,
             event.replyHandle ? digest(event.replyHandle) : null,
             media ? digest(event.attachments[0]!.handle) : null,
             media ? JSON.stringify(media) : null,
           );
         if (!result.changes) return false;
+        if (event.kind === 'message') {
+          db.prepare(
+            `
+            INSERT INTO participants(sender,pn,lid) VALUES(?,?,?)
+            ON CONFLICT(sender) DO UPDATE SET pn=coalesce(pn,excluded.pn),lid=coalesce(lid,excluded.lid)
+          `,
+          ).run(actor.sender, actor.pn ?? null, actor.lid ?? null);
+        }
         db.prepare('INSERT INTO outbox(event,payload) VALUES(?,?)').run(
           event.eventId,
-          JSON.stringify(event),
+          JSON.stringify({
+            ...event,
+            senderId: canonical(event.senderId),
+            mentions: event.mentions.map(canonical),
+          }),
         );
         return true;
       });

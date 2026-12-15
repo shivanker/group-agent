@@ -17,12 +17,18 @@ import {
 import { mediaHost } from './gate.ts';
 
 export type MediaRef = { kind: Attachment['kind']; directPath: string; key: string };
-export type Incoming = { event: ChatEvent; media?: MediaRef };
+export type Incoming = {
+  event: ChatEvent;
+  media?: MediaRef;
+  participant?: string;
+  alternate?: string;
+  targetAuthor?: string;
+};
 const handle = () => randomBytes(32).toString('base64url');
 
 // Device numbers do not identify different users. Never compare the digits
 // alone, because PN and LID are distinct namespaces.
-function user(jid?: string | null): string | undefined {
+export function user(jid?: string | null): string | undefined {
   const match = jid?.match(
     /^(\d+)(?:_\d+)?(?::\d+)?@(s\.whatsapp\.net|c\.us|hosted|hosted\.lid|lid)$/,
   );
@@ -101,14 +107,17 @@ export function normalize(
   const self = new Set(
     [user(me.id), user(me.lid), user(me.phoneNumber)].filter((x) => x !== undefined),
   );
-  const senderId =
-    user(key.participant) ?? user(frame.participant) ?? (key.fromMe ? user(me.id) : undefined);
+  const primary = user(key.participant);
+  if (key.participant && !primary) return;
+  const senderId = primary ?? user(frame.participant) ?? (key.fromMe ? user(me.id) : undefined);
+  const alternate = primary && user(key.participantAlt);
   const fromMe =
     !!key.fromMe || self.has(senderId ?? '') || self.has(user(key.participantAlt) ?? '');
   let message = unwrap(frame.message);
   let messageId = key.id;
   let timestamp = Number(frame.messageTimestamp) * 1000;
   let kind: ChatEvent['kind'] = 'message';
+  let targetAuthor: string | undefined;
   if (frame.messageStubType === WAMessageStubType.REVOKE) kind = 'delete';
   else {
     if (message?.editedMessage) {
@@ -118,6 +127,9 @@ export function normalize(
     const action = message?.protocolMessage;
     if (action) {
       if (action.key?.remoteJid && action.key.remoteJid !== groupId) return;
+      if (!senderId) return;
+      targetAuthor = action.key?.participant ? user(action.key.participant) : senderId;
+      if (!targetAuthor) return;
       messageId = action.key?.id;
       if (action.type === protocol.REVOKE) kind = 'delete';
       else if (action.type === protocol.MESSAGE_EDIT) {
@@ -175,7 +187,13 @@ export function normalize(
   if (!parsed.success) return;
   const event = parsed.data;
   if (isDirectTag(event) && key.fromMe === false) event.replyHandle = handle();
-  return { event, media: body?.media };
+  return {
+    event,
+    media: body?.media,
+    participant: primary ? key.participant! : senderId,
+    alternate,
+    targetAuthor,
+  };
 }
 
 export function deletion(key: WAMessageKey): WAMessage {
