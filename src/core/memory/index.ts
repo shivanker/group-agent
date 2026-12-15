@@ -6,6 +6,7 @@ import {
   type Attachment,
   type ChatEvent,
 } from '../../shared/event.ts';
+import { find, indexPassage, unitVector } from './search.ts';
 import { maxAttempts, openStore, transaction } from './store.ts';
 
 export type Job = {
@@ -91,6 +92,7 @@ export class Memory {
             (timestamp === old.timestamp && eventId < String(old.event_id)))
         )
           return true;
+        db.prepare('DELETE FROM passages WHERE rowid=?').run(old.id!);
         db.prepare('UPDATE events SET head=0 WHERE id=?').run(old.id!);
         db.prepare(
           `UPDATE jobs SET status='cancelled' WHERE source=? AND status IN ('queued','running')`,
@@ -102,6 +104,7 @@ export class Memory {
       }
       db.prepare('UPDATE events SET head=1 WHERE id=?').run(source);
       if (kind === 'delete') return true;
+      indexPassage(db, source, event.text);
       const add = (job: Job['kind'], attachment: number | null = null) => {
         const priority = job === 'reply' ? 0 : job === 'consolidate' ? 2 : 1;
         db.prepare('INSERT INTO jobs(source,kind,attachment,priority) VALUES(?,?,?,?)').run(
@@ -188,7 +191,26 @@ export class Memory {
 
   enrich(job: Job, text: string, path: string): void {
     if (!this.current(job) || (job.kind !== 'links' && job.kind !== 'attachment')) return;
-    this.#db.prepare('UPDATE jobs SET text=?,path=? WHERE id=?').run(text, path, job.id);
+    const db = this.#db;
+    transaction(db, () => {
+      const row = db
+        .prepare('UPDATE jobs SET text=?,path=? WHERE id=? RETURNING source')
+        .get(text, path, job.id);
+      indexPassage(db, Number(row!.source), job.event.text);
+    });
+  }
+
+  setEmbedding(job: Job, vector: number[]): void {
+    if (job.kind !== 'embed' || !this.current(job)) return;
+    const unit = unitVector(vector);
+    if (!unit) throw new Error('Invalid embedding');
+    this.#db.prepare('UPDATE events SET embedding=? WHERE event_id=?').run(unit, job.event.eventId);
+  }
+
+  search(query: string, vector?: number[], limit = 12): Passage[] {
+    return find(this.#db, query, this.#options.embeddings ? vector : undefined, limit).map((id) =>
+      this.get(id)!,
+    );
   }
 
   get(messageId: string): Passage | undefined {

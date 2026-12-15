@@ -59,6 +59,8 @@ export function openStore(dataDir: string, groupId: string): DatabaseSync {
         CREATE INDEX IF NOT EXISTS history ON events(timestamp) WHERE kind='message';
         CREATE VIEW IF NOT EXISTS active AS SELECT * FROM events WHERE head=1 AND kind!='delete';
 
+        CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(body, derived);
+
         CREATE TABLE IF NOT EXISTS jobs (
           id INTEGER PRIMARY KEY,
           source INTEGER NOT NULL REFERENCES events(id),
