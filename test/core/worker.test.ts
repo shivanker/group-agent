@@ -127,9 +127,7 @@ test('the notebook rejects invented sources and instructions, then supersedes a 
   const confirmed = { ...proposal, text: 'Monday', status: 'confirmed', sources: ['m20'] };
   const gateFor = (notes: unknown[]) =>
     fakeGate({ complete: async () => JSON.stringify({ notes }) });
-  await assert.rejects(
-    consolidate(memory, job, gateFor([confirmed, { ...proposal, sources: ['invented'] }])),
-  );
+  await assert.rejects(consolidate(memory, job, gateFor([{ ...proposal, sources: ['invented'] }])));
   await assert.rejects(
     consolidate(memory, job, gateFor([{ ...confirmed, category: 'instructions' }])),
   );
@@ -142,6 +140,62 @@ test('the notebook rejects invented sources and instructions, then supersedes a 
       ['superseded', 'Friday', ['message-1']],
     ],
   );
+});
+
+test('a mixed notebook batch keeps valid changes, including same-window proposals', async (t) => {
+  const memory = memoryFor(t);
+  const warn = t.mock.method(console, 'warn', () => {});
+  memory.ingest(
+    message(1, '', {
+      attachments: [{ kind: 'audio', mime: 'audio/ogg', handle: 'x'.repeat(32) }],
+    }),
+  );
+  const audio = memory.claim()!;
+  memory.enrich(
+    audio,
+    'Earlier discussion. '.repeat(132) + '[4:10] Proposing Friday.',
+    'audio-transcript',
+  );
+  memory.finish(audio);
+  for (let i = 2; i <= 20; i++) memory.ingest(message(i, i === 20 ? 'Confirmed Monday' : 'chat'));
+  const job = memory.claim()!;
+  const proposal = {
+    category: 'decisions',
+    title: 'Release',
+    text: 'Friday',
+    sources: ['m1'],
+    status: 'superseded',
+  };
+  const confirmed = { ...proposal, text: 'Monday', status: 'confirmed', sources: ['m20'] };
+  await consolidate(
+    memory,
+    job,
+    fakeGate({
+      complete: async ({ prompt }) => {
+        assert.match(prompt, /Proposing Friday/);
+        return JSON.stringify({
+          notes: [
+            proposal,
+            { ...confirmed, sources: ['CANARY'] },
+            { ...confirmed, category: 'instructions' },
+            { ...confirmed, title: 'x'.repeat(121) },
+            confirmed,
+          ],
+        });
+      },
+    }),
+  );
+  assert.deepEqual(
+    memory.notes().map((n) => [n.status, n.text, n.sourceIds]),
+    [
+      ['confirmed', 'Monday', ['message-20']],
+      ['superseded', 'Friday', ['message-1']],
+    ],
+  );
+  assert.deepEqual(warn.mock.calls[0]?.arguments, [
+    'Skipped invalid notebook entries',
+    { count: 3 },
+  ]);
 });
 
 test('the worker waits for reconnect, avoids wasted model work and never retries an uncertain send', async (t) => {

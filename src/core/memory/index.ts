@@ -7,7 +7,7 @@ import {
   type ChatEvent,
 } from '../../shared/event.ts';
 import { postedUrls } from '../../shared/links.ts';
-import { projectNotes, readNotes, saveNote, type Note } from './notes.ts';
+import { projectNotes, readNotes, saveNotes, type Note } from './notes.ts';
 import { find, indexPassage, unitVector } from './search.ts';
 import { maxAttempts, openStore, transaction, type Options } from './store.ts';
 
@@ -168,8 +168,15 @@ export class Memory {
   }
 
   putNote(note: Note): void {
-    saveNote(this.#db, note);
-    projectNotes(this.#db, this.#options.dataDir, note.category);
+    this.putNotes([note]);
+  }
+
+  putNotes(notes: Note[]): void {
+    if (!notes.length) return;
+    saveNotes(this.#db, notes);
+    const category = notes[0]!.category;
+    const onePage = notes.every((note) => note.category === category);
+    projectNotes(this.#db, this.#options.dataDir, onePage ? category : undefined);
   }
 
   claim(lane: 'all' | 'reply' | 'background' = 'all'): Job | undefined {

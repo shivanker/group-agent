@@ -27,6 +27,14 @@ test('competing claims remain visible and status updates change just the cited c
   assert.deepEqual(open().notes(), [commitment, superseded]);
 });
 
+test('a failed replacement rolls back the preceding note status change', (t) => {
+  const { db, open } = fixture(t);
+  db.ingest(event(1));
+  db.putNote(proposal);
+  assert.throws(() => db.putNotes([{ ...proposal, status: 'superseded' }, commitment]), /source/);
+  assert.deepEqual(open().notes(), [proposal]);
+});
+
 test('all citations must exist and editing any source removes dependent claims immediately', (t) => {
   const { db, open, options } = fixture(t);
   db.ingest(event(1));

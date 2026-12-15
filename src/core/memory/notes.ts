@@ -30,25 +30,26 @@ export function readNotes(db: DatabaseSync): Note[] {
 
 // Callers validate standing instructions and recheck the generating job
 // immediately before writing. Bind each citation to the exact current revision.
-export function saveNote(db: DatabaseSync, input: Note): void {
-  const note = noteSchema.parse(input);
-  const ids = [...new Set(note.sourceIds)].sort();
+export function saveNotes(db: DatabaseSync, input: Note[]): void {
   transaction(db, () => {
     // Keep competing claims distinct. A status update identifies an existing
     // claim by category, title, body and the same set of sources.
-    const row = db
-      .prepare(
-        `INSERT INTO notes(category,title,text,status,sources) VALUES (?,?,?,?,?)
+    const put = db.prepare(
+      `INSERT INTO notes(category,title,text,status,sources) VALUES (?,?,?,?,?)
       ON CONFLICT(category,title,text,sources) DO UPDATE SET status=excluded.status
       RETURNING id`,
-      )
-      .get(note.category, note.title, note.text, note.status, JSON.stringify(ids));
+    );
     const lookup = db.prepare('SELECT id FROM active WHERE message_id=?');
     const cite = db.prepare('INSERT OR IGNORE INTO citations(note,source) VALUES(?,?)');
-    for (const messageId of ids) {
-      const revision = lookup.get(messageId);
-      if (!revision) throw new Error('Unknown or deleted note source');
-      cite.run(row!.id!, revision.id!);
+    for (const item of input) {
+      const note = noteSchema.parse(item);
+      const ids = [...new Set(note.sourceIds)].sort();
+      const row = put.get(note.category, note.title, note.text, note.status, JSON.stringify(ids));
+      for (const messageId of ids) {
+        const revision = lookup.get(messageId);
+        if (!revision) throw new Error('Unknown or deleted note source');
+        cite.run(row!.id!, revision.id!);
+      }
     }
   });
 }
