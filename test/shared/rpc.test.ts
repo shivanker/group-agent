@@ -1,9 +1,102 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { rpcServer, callLocal, listenLocal, authorized, RpcError } from '../../src/shared/rpc.ts';
+
+function socketFixture(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'rpc-'));
+  const endpoint = { token: 'a'.repeat(32), socketPath: join(dir, 's') };
+  const owner = rpcServer({ '/check': { token: endpoint.token, run: () => 'owner' } });
+  const other = rpcServer({});
+  t.after(() => {
+    owner.close();
+    other.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { dir, endpoint, owner, other };
+}
+
+function childListener(path: string, script: string) {
+  const rpc = new URL('../../src/shared/rpc.ts', import.meta.url);
+  const code = `
+    import assert from 'node:assert/strict';
+    import { listenLocal, rpcServer } from '${rpc.href}';
+    const start = () => listenLocal(rpcServer({}), process.argv[1]);
+    ${script}
+  `;
+  return spawnSync(process.execPath, ['--input-type=module', '-e', code, path], {
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+}
+
+test('a socket stays exclusively owned across local and cross-process collisions until close', async (t) => {
+  const { dir, endpoint, owner, other } = socketFixture(t);
+  const { socketPath } = endpoint;
+  await listenLocal(owner, socketPath);
+  assert.equal(statSync(socketPath + '.lock').mode & 0o777, 0o600);
+  await assert.rejects(listenLocal(other, socketPath), /locked/);
+  // A different path to the same directory must lock the same inode, even
+  // after the failed in-process opener closed its SQLite connection.
+  symlinkSync(dir, join(dir, 'mount'));
+  const child = childListener(join(dir, 'mount', 's'), 'await assert.rejects(start(), /locked/);');
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(await callLocal(endpoint, '/check', null), 'owner');
+  owner.close();
+  await once(owner, 'close');
+  await listenLocal(other, socketPath);
+  await assert.rejects(callLocal(endpoint, '/check', null), { status: 403 });
+});
+
+test('SIGKILL leaves a stale socket that a new owner can recover', async (t) => {
+  const { endpoint, owner } = socketFixture(t);
+  const child = childListener(
+    endpoint.socketPath,
+    "await start(); process.kill(process.pid, 'SIGKILL');",
+  );
+  assert.equal(child.signal, 'SIGKILL', child.stderr);
+  assert.ok(statSync(endpoint.socketPath).isSocket());
+  await listenLocal(owner, endpoint.socketPath);
+  assert.equal(await callLocal(endpoint, '/check', null), 'owner');
+});
+
+test('cancelled startup frees its lock and overlong paths cannot alias a bound socket', async (t) => {
+  const { endpoint, owner, other } = socketFixture(t);
+  const path = endpoint.socketPath + 's'.repeat(107 - Buffer.byteLength(endpoint.socketPath));
+  const starting = listenLocal(owner, path);
+  owner.close();
+  await assert.rejects(starting, /closed during startup/);
+  await listenLocal(other, path);
+  await assert.rejects(listenLocal(owner, path + 's'), /Invalid Unix socket path/);
+  assert.ok(statSync(path).isSocket());
+});
+
+test('a live listener without a sidecar is preserved and a failed start releases its lock', async (t) => {
+  const { endpoint, owner, other } = socketFixture(t);
+  owner.listen(endpoint.socketPath);
+  await once(owner, 'listening');
+  await assert.rejects(listenLocal(other, endpoint.socketPath), /already in use/);
+  assert.equal(await callLocal(endpoint, '/check', null), 'owner');
+  owner.close();
+  await once(owner, 'close');
+  await listenLocal(other, endpoint.socketPath);
+});
+
+test('socket and lock paths reject symlinks and leave unrelated files untouched', async (t) => {
+  const { dir, endpoint, owner } = socketFixture(t);
+  const file = join(dir, 'keep');
+  writeFileSync(file, 'untouched');
+  symlinkSync(file, endpoint.socketPath);
+  await assert.rejects(listenLocal(owner, endpoint.socketPath), /non-socket/);
+  const otherPath = join(dir, 'other');
+  symlinkSync(file, otherPath + '.lock');
+  await assert.rejects(listenLocal(owner, otherPath), /Unsafe socket lock/);
+  assert.equal(readFileSync(endpoint.socketPath, 'utf8'), 'untouched');
+});
 
 test('RPC confines requests to authenticated, bounded operations and omits raw failures', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'rpc-'));

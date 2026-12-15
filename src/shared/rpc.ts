@@ -1,8 +1,11 @@
 // Local-only, capability-specific HTTP over a filesystem Unix socket. No URL or
 // proxy environment variable can turn this client into an Internet transport.
 import { timingSafeEqual } from 'node:crypto';
-import { chmodSync, lstatSync, unlinkSync } from 'node:fs';
+import { once } from 'node:events';
+import { chmodSync, lstatSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
 import { createServer, request, type IncomingMessage, type Server } from 'node:http';
+import { connect } from 'node:net';
+import { DatabaseSync } from 'node:sqlite';
 
 export type Endpoint = { socketPath: string; token: string };
 
@@ -79,20 +82,88 @@ export function rpcServer(routes: Record<string, Route>, denied?: () => void): S
   return server;
 }
 
-export async function listenLocal(server: Server, socketPath: string): Promise<void> {
-  const existing = lstatSync(socketPath, { throwIfNoEntry: false });
-  if (existing) {
-    if (!existing.isSocket()) throw new Error('Refusing to replace a non-socket');
-    unlinkSync(socketPath);
+function lockSocket(socketPath: string): DatabaseSync {
+  // Keep the same inode across restarts and mount points. Never open and close
+  // an existing lock outside SQLite: that drops this process's POSIX locks.
+  const file = socketPath + '.lock';
+  try {
+    writeFileSync(file, '', { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
   }
-  await new Promise<void>((resolve, reject) => {
+  const stat = lstatSync(file);
+  if (
+    !stat.isFile() ||
+    stat.nlink !== 1 ||
+    stat.uid !== process.getuid?.() ||
+    (stat.mode & 0o777) !== 0o600 ||
+    stat.size !== 0
+  )
+    throw new Error('Unsafe socket lock');
+
+  const lock = new DatabaseSync(file);
+  try {
+    // No writes or journal. Closing (including process death) releases the lock.
+    lock.exec('BEGIN EXCLUSIVE');
+    return lock;
+  } catch (error) {
+    lock.close();
+    throw error;
+  }
+}
+
+async function removeStaleSocket(socketPath: string, existing: Stats) {
+  if (!existing.isSocket()) throw new Error('Refusing to replace a non-socket');
+
+  // A live listener from an older version may not have a lock.
+  const probe = connect({ path: socketPath });
+  try {
+    await once(probe, 'connect');
+    throw new Error('Socket already in use');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ECONNREFUSED') throw error;
+  } finally {
+    probe.destroy();
+  }
+  const current = lstatSync(socketPath);
+  if (!current.isSocket() || current.dev !== existing.dev || current.ino !== existing.ino)
+    throw new Error('Socket changed during startup');
+  unlinkSync(socketPath);
+}
+
+export async function listenLocal(server: Server, socketPath: string): Promise<void> {
+  // Linux sockaddr_un.sun_path has 108 bytes including the terminating NUL.
+  if (!socketPath || socketPath.includes('\0') || Buffer.byteLength(socketPath) > 107)
+    throw new Error('Invalid Unix socket path');
+  const lock = lockSocket(socketPath);
+  try {
+    const existing = lstatSync(socketPath, { throwIfNoEntry: false });
+    if (existing) await removeStaleSocket(socketPath, existing);
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const closed = () => reject(new Error('Socket closed during startup'));
+    server.listen({ path: socketPath });
     server.once('error', reject);
-    server.listen(socketPath, () => {
-      server.removeListener('error', reject);
-      chmodSync(socketPath, 0o600);
-      resolve();
-    });
-  });
+    server.once('listening', resolve);
+    server.once('close', closed);
+    try {
+      await promise;
+      if (!server.listening) throw new Error('Socket closed during startup');
+    } finally {
+      server.off('error', reject);
+      server.off('listening', resolve);
+      server.off('close', closed);
+    }
+  } catch (error) {
+    lock.close();
+    throw error;
+  }
+  server.prependOnceListener('close', () => lock.close());
+  try {
+    chmodSync(socketPath, 0o600);
+  } catch (error) {
+    server.close();
+    throw error;
+  }
 }
 
 export function callLocal(
