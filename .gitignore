@@ -1,0 +1,31 @@
+# Private configuration and runtime state
+.env*
+!.env.example
+*.pem
+*.key
+*.log
+*.sqlite*
+*.db*
+/data/
+/state/
+/private/
+/secrets/
+/notes/
+/exports/
+/recordings/
+/auth/
+/.scratch/
+*.zip
+*.opus
+*.ogg
+*.m4a
+*.mp4
+*.webm
+*.wav
+
+# Tooling
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.DS_Store
