@@ -349,8 +349,7 @@ test('pairing announces success once, after the authenticated restart and creden
 
 // Exercise Socket/chats, process-message, the secret store and the real event
 // buffer. Never call the real connect or send methods.
-function offline(t: TestContext) {
-  const { options, events } = setup(t);
+function offline(t: TestContext, { options, events } = setup(t)) {
   let socket!: WASocket;
   const api = run(
     options,
@@ -379,7 +378,7 @@ function offline(t: TestContext) {
     socket.ev.flush();
     await setImmediate();
   }
-  return { socket, events, flush };
+  return { socket, events, flush, api };
 }
 
 const protocol = proto.Message.ProtocolMessage.Type;
@@ -615,6 +614,26 @@ test('encrypted edit origin and scope follow the authenticated envelope across b
       ['edit', 'live', 'https://example.org/online', 105123],
     ],
   );
+});
+
+test('immediate shutdown persists the pending parent secret for an encrypted edit after restart', async (t) => {
+  const fixture = setup(t);
+  const first = offline(t, fixture);
+  await first.socket.upsertMessage(
+    {
+      ...frame,
+      message: { ...frame.message, messageContextInfo: { messageSecret: secret } },
+    },
+    'notify',
+  );
+  first.socket.ev.flush();
+  // No setImmediate here. Baileys has queued the secret in memory only.
+  await first.api.close();
+  const second = offline(t, fixture);
+  await second.socket.upsertMessage(encryptedEdit('restarted', 101), 'notify');
+  await second.flush();
+  assert.equal(second.events.at(-1)?.kind, 'edit');
+  assert.equal(second.events.at(-1)?.text, 'https://example.org/restarted');
 });
 
 test('local group aliases resolve an encrypted edit after a PN to LID switch', async (t) => {

@@ -76,10 +76,11 @@ instance per deployment.
   from the phone response. For eligible placeholders the adapter caches only
   a request marker so the phone's chat and expiry fields survive. A recovery
   with insufficient group or author metadata may therefore be skipped.
-  It ignores standalone updates and authenticates encrypted message edits
+  The adapter ignores standalone updates and authenticates encrypted edits
   directly with the Baileys helper and local group secrets. Missing secrets
-  prevent decryption. Baileys still manages its own secret store and can
-  normalize addon keys before the adapter sees them.
+  prevent decryption. Shutdown awaits the Baileys secret store flush before
+  closing SQLite. A crash or storage failure can still lose pending secrets.
+  Baileys can normalize addon keys before the adapter sees them.
 - Commit each accepted revision and its capabilities with an outbox entry.
   Failed deliveries retry in order with exponential backoff from one second
   to one minute. The callback must resolve only after durable core acceptance
@@ -97,8 +98,8 @@ instance per deployment.
   at-most-once submission policy, with no guarantee of recipient delivery.
 - `media(handle)` retrieves audio, image, PDF or video bytes on demand, including
   instant video notes (`ptvMessage`). The v1 limit is **32 MiB per decrypted
-  attachment** with a 90-second request
-  timeout, even when a downstream processor supports more. No partial
+  attachment** with a 90-second request timeout, even when a downstream
+  processor supports more. No partial
   plaintext is returned before Baileys finishes authentication. Expired or
   unsupported media paths can fail. Accepted edits and deletions invalidate
   old media and unused reply handles immediately.

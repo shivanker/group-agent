@@ -254,11 +254,17 @@ export function run(
         if (closed) return;
         closed = true;
         outbox.stop();
-        destroyAgents();
         try {
-          await socket.destroy();
+          // Baileys batches secret writes until setImmediate. Closing its
+          // store stops retries but does not wait for those writes.
+          await socket.messageSecretStore.flush();
         } finally {
-          db.close();
+          destroyAgents();
+          try {
+            await socket.destroy();
+          } finally {
+            db.close();
+          }
         }
       },
     };
