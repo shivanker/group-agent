@@ -3,7 +3,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { chmodSync, lstatSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
-import { createServer, request, type IncomingMessage, type Server } from 'node:http';
+import { createServer, request, STATUS_CODES, type IncomingMessage, type Server } from 'node:http';
 import { connect } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -28,7 +28,8 @@ export async function readBytes(input: IncomingMessage, limit: number): Promise<
   if (Number(input.headers['content-length']) > limit) throw new RpcError(413);
   const chunks: Buffer[] = [];
   let total = 0;
-  for await (const chunk of input) {
+  // Preserve the connection long enough to send a 413 for a streaming request.
+  for await (const chunk of input.iterator({ destroyOnReturn: false })) {
     total += chunk.length;
     if (total > limit) throw new RpcError(413);
     chunks.push(chunk);
@@ -42,9 +43,18 @@ type Route = {
   run: (body: unknown) => Promise<unknown> | unknown;
 };
 export function rpcServer(routes: Record<string, Route>, denied?: () => void): Server {
+  function deny(status: number) {
+    try {
+      denied?.();
+      return status;
+    } catch {
+      return 500;
+    }
+  }
   const server = createServer(
     { requestTimeout: 30_000, headersTimeout: 10_000 },
     async (req, res) => {
+      let dispatched = false;
       try {
         const route = req.url && Object.hasOwn(routes, req.url) && routes[req.url];
         if (
@@ -52,7 +62,6 @@ export function rpcServer(routes: Record<string, Route>, denied?: () => void): S
           !route ||
           !authorized(req.headers.authorization, route.token)
         ) {
-          denied?.();
           throw new RpcError(403);
         }
         if (req.headers['content-type'] !== 'application/json') throw new RpcError(415);
@@ -63,6 +72,8 @@ export function rpcServer(routes: Record<string, Route>, denied?: () => void): S
         } catch {
           throw new RpcError(400);
         }
+        // Handlers own their operation audits, including failures.
+        dispatched = true;
         const result = await route.run(body);
         const binary = Buffer.isBuffer(result);
         res.writeHead(200, {
@@ -73,11 +84,19 @@ export function rpcServer(routes: Record<string, Route>, denied?: () => void): S
       } catch (error) {
         // Never reflect payloads, stack traces, socket paths, provider errors or credentials.
         const status = error instanceof RpcError ? error.status : 500;
-        res.writeHead(status, { connection: 'close' });
+        res.writeHead(dispatched ? status : deny(status), { connection: 'close' });
         res.end();
       }
     },
   );
+  // CONNECT is handled separately by the gate tunnel.
+  server.on('upgrade', (_req, socket) => {
+    const status = deny(403);
+    socket.on('error', () => socket.destroy());
+    socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nConnection: close\r\n\r\n`, () =>
+      socket.destroy(),
+    );
+  });
   server.maxConnections = 32;
   return server;
 }

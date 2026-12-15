@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { rpcServer, callLocal, listenLocal, authorized, RpcError } from '../../src/shared/rpc.ts';
@@ -97,6 +98,78 @@ test('socket and lock paths reject symlinks and leave unrelated files untouched'
   await assert.rejects(listenLocal(owner, otherPath), /Unsafe socket lock/);
   assert.equal(readFileSync(endpoint.socketPath, 'utf8'), 'untouched');
 });
+
+test(
+  'RPC reports each rejection before dispatch once, without payloads or handler failures',
+  { timeout: 5000 },
+  async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'rpc-'));
+    const token = 'a'.repeat(32);
+    const socketPath = join(dir, 's');
+    const denials: unknown[][] = [];
+    let calls = 0;
+    const server = rpcServer(
+      {
+        '/run': {
+          token,
+          limit: 8,
+          run: () => {
+            calls++;
+            throw new RpcError(400);
+          },
+        },
+      },
+      (...args) => denials.push(args),
+    );
+    let tunnels = 0;
+    server.on('connect', (_req, socket) => {
+      tunnels++;
+      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    });
+    t.after(() => {
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    await listenLocal(server, socketPath);
+
+    async function send(status: number, headers: string, body = '', method = 'POST /run') {
+      const client = connect(socketPath);
+      client.write(
+        `${method} HTTP/1.1\r\nHost: local\r\nAuthorization: Bearer ${token}\r\n${headers}\r\n\r\n${body}`,
+      );
+      let response = '';
+      for await (const chunk of client) response += chunk;
+      assert.ok(response.startsWith(`HTTP/1.1 ${status} `), response);
+      const payload = response.slice(response.indexOf('\r\n\r\n') + 4);
+      assert.ok(payload === '' || payload === '0\r\n\r\n');
+    }
+
+    const json = 'Content-Type: application/json\r\n';
+    await send(
+      403,
+      json + 'Connection: Upgrade\r\nUpgrade: websocket\r\nContent-Length: 4',
+      'null',
+    );
+    assert.equal(denials.length, 1);
+    await send(415, 'Content-Type: text/plain\r\nContent-Length: 4', 'null');
+    assert.equal(denials.length, 2);
+    await send(400, json + 'Content-Length: 6', 'secret');
+    assert.equal(denials.length, 3);
+    await send(413, json + 'Content-Length: 9');
+    assert.equal(denials.length, 4);
+    // Do not finish the stream. Crossing the limit must be enough to reject.
+    await send(413, json + 'Transfer-Encoding: chunked', '5\r\n12345\r\n4\r\n6789\r\n');
+    assert.equal(denials.length, 5);
+    await send(403, 'Content-Length: 0', '', 'GET /run');
+    assert.equal(denials.length, 6);
+    assert.equal(calls, 0);
+    await send(400, json + 'Content-Length: 4', 'null');
+    assert.equal(calls, 1);
+    await send(403, 'Connection: close', '', 'CONNECT example.invalid:443');
+    assert.equal(tunnels, 1);
+    assert.deepEqual(denials, [[], [], [], [], [], []]);
+  },
+);
 
 test('RPC confines requests to authenticated, bounded operations and omits raw failures', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'rpc-'));
