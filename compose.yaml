@@ -64,7 +64,7 @@ services:
     network_mode: none
     mem_limit: 768m
     environment: *settings
-    secrets: [gate-core, core, adapter, import, members]
+    secrets: [gate-core, core, adapter, import, members, operator]
     volumes:
       - ./data/${MODE:-demo}/core:/state
       - ./data/${MODE:-demo}/ipc/core:/ipc/core
@@ -170,5 +170,6 @@ secrets:
   adapter: { file: './secrets/${MODE:-demo}/adapter' }
   import: { file: './secrets/${MODE:-demo}/import' }
   members: { file: './secrets/${MODE:-demo}/members' }
+  operator: { file: './secrets/${MODE:-demo}/operator' }
   openai: { file: './secrets/${MODE:-demo}/openai' }
   anthropic: { file: './secrets/${MODE:-demo}/anthropic' }

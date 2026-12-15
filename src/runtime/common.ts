@@ -17,7 +17,7 @@ export function flag(name: string) {
 }
 
 type SocketName = 'core' | 'adapter' | 'gate-core' | 'gate-adapter';
-export function readSecret(secret: SocketName | 'import' | 'members') {
+export function readSecret(secret: SocketName | 'import' | 'members' | 'operator') {
   const token = readFileSync('/run/secrets/' + secret, 'utf8').trim();
   if (!/^[a-f0-9]{64}$/.test(token)) throw new Error('Invalid service secret');
   return token;

@@ -22,11 +22,19 @@ run(async () => {
     dataDir: '/state',
     groupId: group,
     embeddings: features.embeddings,
+    transcription: features.transcription,
     embeddingModel: demo ? 'offline' : (config.embedding ?? undefined),
     fetchImportedLinks: flag('FETCH_IMPORTED_LINKS'),
     pages: features.pages,
   });
-  const server = coreServer(memory, group, core.token, readSecret('import'), readSecret('members'));
+  const server = coreServer(
+    memory,
+    group,
+    core.token,
+    readSecret('import'),
+    readSecret('members'),
+    readSecret('operator'),
+  );
   await listenLocal(server, core.socketPath);
   const stop = new AbortController();
   const workers = runWorkers(

@@ -58,7 +58,15 @@ test('demo and live setup isolate identities, state and service credentials', { 
     for (const dir of ['core', 'audit', 'gate', 'adapter', 'ipc/gate-core', 'ipc/gate-adapter']) {
       assert.equal(statSync(path('data/' + mode + '/' + dir)).mode & 0o777, 0o700);
     }
-    for (const name of ['core', 'adapter', 'gate-core', 'gate-adapter', 'import', 'members']) {
+    for (const name of [
+      'core',
+      'adapter',
+      'gate-core',
+      'gate-adapter',
+      'import',
+      'members',
+      'operator',
+    ]) {
       const file = 'secrets/' + mode + '/' + name;
       assert.equal(statSync(path(file)).mode & 0o777, 0o600);
       const value = read(file).trim();
