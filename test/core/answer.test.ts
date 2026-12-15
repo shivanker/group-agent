@@ -144,6 +144,25 @@ test('a signed URL stays local and its answer-scoped reference can be read and c
   assert.ok(reply.endsWith('Schedule [link] or contact [link]'));
 });
 
+test('clipping a citation cannot turn ordinary text into a domain and discard the answer', async (t) => {
+  const memory = memoryFor(t);
+  // The citation limit leaves 95 characters before the ellipsis, ending at "foo.com".
+  const source = 'Confirmed Monday. '.padEnd(87, 'x') + ' foo.commentary has the details.';
+  memory.ingest(message(1, source));
+  memory.ingest(question(2, 'When is it?'));
+  let calls = 0;
+  const gate = fakeGate({
+    complete: async () => {
+      calls++;
+      return '{"action":"answer","text":"Monday.","sources":["m2"]}';
+    },
+  });
+  const reply = await answer(memory, memory.claim()!, gate, features);
+  assert.match(reply, /^Monday\.\n\n\[m2\].*Confirmed Monday\./);
+  assert.doesNotMatch(reply, /foo\.com/);
+  assert.equal(calls, 1);
+});
+
 test('direct instructions retain priority, note titles are masked and invalid citations retry', async (t) => {
   const memory = memoryFor(t);
   memory.ingest(

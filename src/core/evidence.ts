@@ -132,8 +132,10 @@ export class Evidence {
         const event = item.event;
         const time =
           new Date(event.timestamp).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
-        // Do not echo potentially sensitive URL parameters in source snippets.
-        const snippet = clip(citationSnippet(visibleText(event.text)), 96);
+        // Mask private values before clipping, then check the actual excerpt.
+        // Truncation can turn an ordinary word ending into a bare domain.
+        const masked = visibleText(event.text).replace(/\s+/gu, ' ').trim();
+        const snippet = citationSnippet(clip(masked, 96));
         const kind = item.derived[0]?.path ?? event.attachments[0]?.kind ?? 'message';
         return [`[${ref}] ${time} · ${snippet || kind}`];
       })
