@@ -20,8 +20,10 @@
           <path d="M7 17h4l3-7 4 13 3-6h4" />
         </svg>
         <div>
-          <h1>Request audit</h1>
-          <p class="subtitle">Outbound traffic through the network gate · read-only</p>
+          <h1>Request audit <span id="demo" hidden>Demo</span></h1>
+          <p id="subtitle" class="subtitle">
+            Outbound traffic through the network gate · read-only
+          </p>
         </div>
       </div>
       <div class="live">
@@ -109,7 +111,7 @@
               id="destination"
               type="text"
               list="destinations"
-              placeholder="Host or path contains…"
+              placeholder="Host contains…"
               maxlength="200"
               autocomplete="off"
               spellcheck="false"

@@ -17,6 +17,7 @@ const gateway = Buffer.from(hex, 'hex').reverse().join('.');
 const viewer = createViewer('/audit/requests.sqlite', {
   bridgePeer: gateway,
   serveOrigin: process.env.VIEWER_SERVE_ORIGIN,
+  demo: process.env.MODE === 'demo',
 });
 viewer.listen(port, '0.0.0.0', () => console.info('Request viewer ready on loopback port', port));
 process.on('SIGTERM', () => viewer.close());

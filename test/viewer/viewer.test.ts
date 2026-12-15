@@ -486,6 +486,16 @@ test('reports a missing database or table and recovers once it appears', async (
   assert.equal(JSON.parse(emptyMeta.body).newest.id, 1);
 });
 
+test('the viewer identifies a demo even before the first simulated request', async (t) => {
+  const path = join(dir, 'demo.sqlite');
+  createDb(path, []);
+  const target = createViewer(path, { demo: true });
+  await new Promise<void>((resolve) => target.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => target.close(resolve)));
+  assert.equal(JSON.parse((await request('/api/meta', { target })).body).demo, true);
+  assert.equal(JSON.parse((await request('/api/meta')).body).demo, false);
+});
+
 test('accepts just the configured HTTPS Serve origin and keeps foreign hosts and origins out', async (t) => {
   const host = 'machine.example.ts.net:4663';
   const origin = 'https://' + host;

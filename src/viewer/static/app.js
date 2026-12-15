@@ -34,6 +34,8 @@ const REASON_LABEL = {
 
 const $ = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
 const ui = {
+  demo: $('demo'),
+  subtitle: $('subtitle'),
   form: $('filters'),
   q: /** @type {HTMLInputElement} */ ($('q')),
   range: /** @type {HTMLSelectElement} */ ($('range')),
@@ -879,6 +881,10 @@ async function loadMeta() {
   } catch {
     return;
   }
+  ui.demo.hidden = !meta.demo;
+  ui.subtitle.textContent = meta.demo
+    ? 'Simulated requests · no external connections'
+    : 'Outbound traffic through the network gate · read-only';
   const current = ui.provider.value;
   const options = [
     h('option', { value: '', text: 'All providers' }),

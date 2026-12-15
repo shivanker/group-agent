@@ -84,6 +84,7 @@ services:
     dns: [127.0.0.1]
     ports: ['127.0.0.1:${VIEWER_PORT:-4663}:${VIEWER_PORT:-4663}']
     environment:
+      MODE: ${MODE:-demo}
       VIEWER_PORT: '${VIEWER_PORT:-4663}'
       VIEWER_SERVE_ORIGIN: '${VIEWER_SERVE_ORIGIN:-}'
     volumes: ['./data/${MODE:-demo}/audit:/audit:ro']
