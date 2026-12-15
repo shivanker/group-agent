@@ -1,0 +1,48 @@
+import { Memory } from '../core/memory/index.ts';
+import { coreServer } from '../core/server.ts';
+import { runWorkers } from '../core/worker.ts';
+import { remoteGate } from '../shared/gateway.ts';
+import { nativeVideoLimit, resolvePresets } from '../shared/presets.ts';
+import { listenLocal } from '../shared/rpc.ts';
+import { adapterClient } from './adapter.ts';
+import { demo, endpoint, flag, group, onShutdown, run } from './common.ts';
+
+run(async () => {
+  const config = resolvePresets(process.env);
+  const features = {
+    embeddings: config.embedding !== null,
+    pages: flag('READ_PAGES'),
+    webSearch: flag('WEB_SEARCH'),
+    nativeVideoMaxBytes: nativeVideoLimit(config),
+  };
+  const gate = endpoint('gate-core'),
+    core = endpoint('core');
+  const memory = new Memory({
+    dataDir: '/state',
+    groupId: group,
+    embeddings: features.embeddings,
+    embeddingModel: demo ? 'offline' : (config.embedding ?? undefined),
+    fetchImportedLinks: flag('FETCH_IMPORTED_LINKS'),
+    pages: features.pages,
+  });
+  const server = coreServer(memory, group, core.token, endpoint('core', 'import').token);
+  await listenLocal(server, core.socketPath);
+  const stop = new AbortController();
+  const workers = runWorkers(
+    {
+      memory,
+      features,
+      gate: (trace) => remoteGate(gate, trace),
+      adapter: adapterClient(endpoint('adapter')),
+    },
+    stop.signal,
+  );
+  onShutdown(async () => {
+    stop.abort();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await workers;
+    memory.close();
+  });
+  console.info('Group memory ready. Only live direct tags can receive replies.');
+  await workers;
+});

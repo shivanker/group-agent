@@ -1,0 +1,25 @@
+import { startWhatsApp } from '../../packages/whatsapp/src/index.ts';
+import { listenLocal } from '../shared/rpc.ts';
+import { adapterServer, delivery } from './adapter.ts';
+import { demo, endpoint, group, onShutdown, run } from './common.ts';
+
+run(async () => {
+  if (demo) throw new Error('Live adapter disabled in demo');
+  const pairing = process.argv[2] === 'pair';
+  const gate = endpoint('gate-adapter'),
+    adapter = endpoint('adapter');
+  const wa = await startWhatsApp({
+    groupId: group,
+    dataDir: '/state',
+    gateSocket: gate.socketPath,
+    gateToken: gate.token,
+    pairing,
+    deliver: delivery(group, endpoint('core'), gate),
+  });
+  const server = adapterServer(wa, adapter.token, gate);
+  await listenLocal(server, adapter.socketPath);
+  onShutdown(async () => {
+    server.close();
+    await wa.close();
+  });
+});

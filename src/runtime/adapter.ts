@@ -34,8 +34,13 @@ export function delivery(groupId: string, core: Endpoint, gate: Endpoint) {
   };
 }
 
-export function adapterServer(adapter: Adapter, token: string, gate: Endpoint) {
+export function adapterServer(
+  adapter: Adapter & { connected?: () => boolean },
+  token: string,
+  gate: Endpoint,
+) {
   return rpcServer({
+    '/v1/health': { token, run: () => ({ ready: adapter.connected?.() ?? true }) },
     '/v1/media': {
       token,
       run: (body) => {

@@ -14,6 +14,7 @@ export type GateConfig = WebPolicy & {
   adapterToken: string;
   importToken: string;
   fetchImportedLinks: boolean;
+  tunnels?: boolean;
 };
 
 function decode(data: string) {
@@ -105,6 +106,6 @@ export function gateServers(config: GateConfig) {
     onDenied('adapter'),
   );
   attachTunnel(core, audit);
-  attachTunnel(adapter, audit, config.adapterToken);
+  attachTunnel(adapter, audit, config.tunnels === false ? undefined : config.adapterToken);
   return { core, adapter };
 }
