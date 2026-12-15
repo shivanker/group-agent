@@ -1,0 +1,106 @@
+import { createHash } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { Gateway } from '../shared/gateway.ts';
+import { RpcError } from '../shared/rpc.ts';
+import { answer, readInIsolation, type Features } from './answer.ts';
+import { consolidate } from './consolidate.ts';
+import { visibleText } from './evidence.ts';
+import { enrichAttachment, MediaError } from './media/index.ts';
+import type { Job, Memory } from './memory/index.ts';
+import { maxAttempts } from './memory/store.ts';
+
+export type Adapter = {
+  media(handle: string): Promise<Buffer>;
+  reply(handle: string, text: string, trace: string): Promise<void>;
+};
+export type WorkerOptions = {
+  memory: Memory;
+  features: Features;
+  gate: (trace: string) => Gateway;
+  adapter: Adapter;
+};
+export function traceFor(job: Job) {
+  return createHash('sha256').update(job.event.eventId).digest('hex').slice(0, 32);
+}
+
+async function work(options: WorkerOptions, job: Job, trace: string) {
+  const { memory, features, adapter } = options;
+  const gate = options.gate(trace);
+  switch (job.kind) {
+    case 'attachment': {
+      const attachment = job.attachment!;
+      const bytes = await adapter.media(attachment.handle);
+      if (!memory.current(job)) return;
+      const result = await enrichAttachment(attachment, bytes, gate, features.nativeVideoMaxBytes);
+      memory.enrich(job, result.text, result.path);
+      return;
+    }
+    case 'links': {
+      const summary = await readInIsolation(gate, job.url!);
+      memory.enrich(job, summary, 'page');
+      return;
+    }
+    case 'embed': {
+      const item = memory.get(job.event.messageId)!;
+      const text = visibleText(
+        [item.event.text, ...item.derived.map((part) => part.text)].join('\n'),
+      ).trim();
+      // Byte bound also limits tokens for languages with dense encodings.
+      if (text)
+        memory.setEmbedding(job, await gate.embed(Buffer.from(text).subarray(0, 8000).toString()));
+      return;
+    }
+    case 'consolidate':
+      return consolidate(memory, job, gate);
+    case 'reply': {
+      let text: string;
+      try {
+        text = await answer(memory, job, gate, features);
+      } catch (error) {
+        if (job.attempts < maxAttempts) throw error;
+        text = 'I couldn’t reach a reliable answer. Please try again later.';
+      }
+      // Never send an answer prepared against a stale revision. The adapter
+      // also rechecks and durably spends the handle before submitting to chat.
+      if (memory.current(job)) await adapter.reply(job.event.replyHandle!, text, trace);
+    }
+  }
+}
+
+export async function runNext(
+  options: WorkerOptions,
+  lane: 'all' | 'reply' | 'background' = 'all',
+) {
+  const { memory } = options;
+  const job = memory.claim(lane);
+  if (!job) return false;
+  const trace = traceFor(job);
+  try {
+    await work(options, job, trace);
+    memory.finish(job);
+  } catch (error) {
+    if (!memory.current(job)) return true;
+    const reason =
+      error instanceof MediaError
+        ? error.code
+        : error instanceof RpcError
+          ? 'rpc_' + error.status
+          : 'processing_failed';
+    const retry =
+      !(error instanceof MediaError) && !(error instanceof RpcError && error.status < 500);
+    memory.fail(job, reason, retry);
+    console.warn('Job failed', { trace, kind: job.kind, attempt: job.attempts, reason });
+  }
+  return true;
+}
+
+// A long clip or a slow page must not block a tagged question. One consumer
+// for each lane bounds concurrency, including when importing a large export.
+export async function runWorkers(options: WorkerOptions, signal: AbortSignal) {
+  async function run(lane: 'reply' | 'background') {
+    while (!signal.aborted) {
+      if (!(await runNext(options, lane))) await delay(500);
+    }
+  }
+  await Promise.all([run('reply'), run('background')]);
+}

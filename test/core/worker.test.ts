@@ -1,0 +1,144 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { runNext, type Adapter } from '../../src/core/worker.ts';
+import { fakeGate, features, memoryFor, message, question } from './fixtures.ts';
+import { consolidate } from '../../src/core/consolidate.ts';
+
+function collector() {
+  const replies: string[] = [];
+  const adapter: Adapter = {
+    media: async () => Buffer.from('bad'),
+    reply: async (_, text) => {
+      replies.push(text);
+    },
+  };
+  return { adapter, replies };
+}
+
+test('an edit invalidates an in-flight reply and only its replacement can be sent', async (t) => {
+  const memory = memoryFor(t);
+  const { adapter, replies } = collector();
+  memory.ingest(message(1, 'Friday?'));
+  const q = question(2, 'When?');
+  memory.ingest(q);
+  memory.ingest(q);
+  let calls = 0;
+  const options = {
+    memory,
+    features,
+    adapter,
+    gate: () =>
+      fakeGate({
+        complete: async ({ prompt }) => {
+          if (!calls++) {
+            memory.ingest(message(3, 'Confirmed Monday', { messageId: 'message-1', kind: 'edit' }));
+            return '{"action":"answer","text":"stale"}';
+          }
+          assert.doesNotMatch(prompt, /Friday/);
+          return '{"action":"answer","text":"Monday","sources":["m2"]}';
+        },
+      }),
+  };
+  await runNext(options, 'reply');
+  assert.equal(replies.length, 0);
+  await runNext(options, 'reply');
+  assert.equal(replies.length, 1);
+  assert.match(replies[0]!, /Monday/);
+  assert.equal(await runNext(options), false);
+});
+
+test('a slow page runs beside replies, is summarized separately, and becomes searchable', async (t) => {
+  const memory = memoryFor(t, { embeddings: true });
+  const { adapter, replies } = collector();
+  const wait = Promise.withResolvers<string>();
+  const gate = fakeGate({
+    read: async () => wait.promise,
+    complete: async ({ role, prompt }) => {
+      if (role === 'quick') {
+        assert.equal(prompt, 'article');
+        return 'Tech conference';
+      }
+      return '{"action":"answer","text":"Checking."}';
+    },
+    embed: async (text) => (text.includes('conference') ? [1, 0] : [0, 1]),
+  });
+  const options = {
+    memory,
+    features: { ...features, embeddings: true },
+    adapter,
+    gate: () => gate,
+  };
+  memory.ingest(message(1, 'https://example.com'));
+  const reading = runNext(options, 'background');
+  memory.ingest(question(2, 'Details?', { quotedId: 'message-1' }));
+  assert.ok(await runNext(options, 'reply'));
+  assert.match(replies[0]!, /still processing/);
+  wait.resolve('article');
+  await reading;
+  while (await runNext(options, 'background')) {
+    /* drain embeddings */
+  }
+  assert.equal(memory.search('conference')[0]?.event.messageId, 'message-1');
+  assert.equal(memory.search('unrelated', [1, 0])[0]?.event.messageId, 'message-1');
+  assert.equal(replies.length, 1);
+});
+
+test('failed enrichment is explicit and never breaks the next reply', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const memory = memoryFor(t);
+  const { adapter, replies } = collector();
+  const options = {
+    memory,
+    features,
+    adapter,
+    gate: () => fakeGate({ complete: async () => '{"action":"answer","text":"Missing."}' }),
+  };
+  memory.ingest(
+    message(1, '', {
+      attachments: [{ kind: 'pdf', handle: 'z'.repeat(32), mime: 'application/pdf' }],
+    }),
+  );
+  await runNext(options);
+  assert.equal(memory.get('message-1')!.failed, 1);
+  memory.ingest(question(2, 'what changed?', { quotedId: 'message-1' }));
+  await runNext(options);
+  assert.match(replies[0]!, /could not be processed/);
+});
+test('the notebook rejects invented sources and instructions, then supersedes a cited proposal', async (t) => {
+  const memory = memoryFor(t);
+  memory.ingest(message(1, 'Friday?'));
+  memory.putNote({
+    category: 'decisions',
+    title: 'Release',
+    text: 'Friday',
+    sourceIds: ['message-1'],
+    status: 'proposed',
+  });
+  for (let i = 2; i <= 20; i++) memory.ingest(message(i, i === 20 ? 'Confirmed Monday' : 'chat'));
+  const job = memory.claim()!;
+  const proposal = {
+    category: 'decisions',
+    title: 'Release',
+    text: 'Friday',
+    sources: ['m1'],
+    status: 'superseded',
+  };
+  const confirmed = { ...proposal, text: 'Monday', status: 'confirmed', sources: ['m20'] };
+  const gateFor = (notes: unknown[]) =>
+    fakeGate({ complete: async () => JSON.stringify({ notes }) });
+  await assert.rejects(
+    consolidate(memory, job, gateFor([confirmed, { ...proposal, sources: ['invented'] }])),
+  );
+  await assert.rejects(
+    consolidate(memory, job, gateFor([{ ...confirmed, category: 'instructions' }])),
+  );
+  assert.equal(memory.notes().length, 1);
+  await consolidate(memory, job, gateFor([proposal, confirmed]));
+  assert.deepEqual(
+    memory.notes().map((n) => [n.status, n.text, n.sourceIds]),
+    [
+      ['confirmed', 'Monday', ['message-20']],
+      ['superseded', 'Friday', ['message-1']],
+    ],
+  );
+});

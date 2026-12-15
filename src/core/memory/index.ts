@@ -170,7 +170,7 @@ export class Memory {
     projectNotes(this.#db, this.#options.dataDir, note.category);
   }
 
-  claim(): Job | undefined {
+  claim(lane: 'all' | 'reply' | 'background' = 'all'): Job | undefined {
     const db = this.#db;
     return transaction(db, () => {
       // A retrying attachment still blocks its own embedding. Other messages
@@ -180,12 +180,13 @@ export class Memory {
           `SELECT j.id,j.kind,j.attachment,j.url,j.attempts,e.payload
         FROM jobs j JOIN active e ON j.source=e.id
         WHERE j.status='queued' AND j.ready<=?
+          AND (?='all' OR (?='reply')=(j.kind='reply'))
           AND (j.kind!='embed' OR NOT EXISTS (
             SELECT 1 FROM jobs x WHERE x.source=j.source AND x.kind IN ('links','attachment')
               AND x.status IN ('queued','running')))
         ORDER BY j.priority,j.id LIMIT 1`,
         )
-        .get(Date.now());
+        .get(Date.now(), lane, lane);
       if (!row) return;
       db.prepare("UPDATE jobs SET status='running',attempts=attempts+1 WHERE id=?").run(row.id!);
       const event: ChatEvent = JSON.parse(String(row.payload));
