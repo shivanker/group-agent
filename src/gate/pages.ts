@@ -9,6 +9,7 @@ export type WebPolicy = {
   sources: Sources;
   pages: boolean;
   search: boolean;
+  fetchImportedLinks?: boolean;
   transport?: Transport;
 };
 
@@ -22,7 +23,7 @@ function displayUrl(raw: string) {
 export async function readPage(policy: WebPolicy, trace: string, raw: string): Promise<string> {
   let next = raw;
   for (let hop = 0; ; hop++) {
-    const source = policy.sources.find(next);
+    const source = policy.sources.find(next, policy.fetchImportedLinks);
     const result = await policy.audit.track(
       {
         trace,
@@ -84,7 +85,9 @@ export async function checkReply(
     throw new Denied('disallowed reply URL');
   }
   for (const raw of urls) {
-    const source = policy.sources.find(raw);
+    // An exact URL shared by a member can be cited back to the group
+    // independently of the operator's historical page-reading policy.
+    const source = policy.sources.find(raw, true);
     await policy.audit.track(
       {
         component: 'adapter',

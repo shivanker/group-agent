@@ -147,9 +147,7 @@ services:
     network_mode: none
     entrypoint: ['node', 'src/runtime/import-cli.ts']
     command: []
-    environment:
-      <<: *identity
-      FETCH_IMPORTED_LINKS: '${FETCH_IMPORTED_LINKS:-false}'
+    environment: *identity
     secrets: [import]
     volumes:
       - ./data/${MODE:-demo}/ipc/core:/ipc/core:ro

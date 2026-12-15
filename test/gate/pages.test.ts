@@ -96,3 +96,44 @@ test('redirects require their own exact source, even when the first URL is trust
   assert.equal(rows[3]?.source, 'search ' + trace);
   assert.doesNotMatch(JSON.stringify(rows), /secret|signature/);
 });
+
+test('historical reads obey the current policy across restarts without losing citation or live grants', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'history-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'grants.sqlite');
+  const first = new Sources(file, post.groupId);
+  first.post({ ...post, origin: 'import' });
+  first.close();
+  const sources = new Sources(file, post.groupId);
+  const audit = new Audit(':memory:', 3);
+  t.after(() => {
+    sources.close();
+    audit.close();
+  });
+  let reads = 0;
+  const transport: Transport = async () => {
+    reads++;
+    return { body: Buffer.from('Monday'), status: 200, headers: { 'content-type': 'text/plain' } };
+  };
+  const policy = {
+    sources,
+    audit,
+    transport,
+    pages: true,
+    search: false,
+    fetchImportedLinks: false,
+  };
+  const trace = newTrace();
+  await assert.rejects(readPage(policy, trace, url), /unapproved URL/);
+  await checkReply(policy, trace, 'See ' + url, async () => '93.184.216.34');
+  assert.equal(reads, 0);
+  assert.equal(await readPage({ ...policy, fetchImportedLinks: true }, trace, url), 'Monday');
+  await assert.rejects(readPage(policy, trace, url), /unapproved URL/);
+  sources.post({ ...post, messageId: 'new-live' });
+  assert.equal(await readPage(policy, trace, url), 'Monday');
+  sources.post({ ...post, messageId: 'new-live', kind: 'delete' });
+  await assert.rejects(readPage(policy, trace, url), /unapproved URL/);
+  sources.searched(trace, url);
+  assert.equal(await readPage(policy, trace, url), 'Monday');
+  assert.equal(reads, 3);
+});

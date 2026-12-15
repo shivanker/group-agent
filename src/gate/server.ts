@@ -77,9 +77,7 @@ export function gateServers(config: GateConfig) {
   function post(body: unknown, imported: boolean) {
     const parsed = postSchema.safeParse(body);
     if (!parsed.success || imported !== (parsed.data.origin === 'import')) throw new RpcError(400);
-    const post = parsed.data;
-    if (post.origin !== 'live' && !config.fetchImportedLinks) post.urls = [];
-    config.sources.post(post);
+    config.sources.post(parsed.data);
   }
   const adapter = rpcServer(
     {

@@ -77,7 +77,6 @@ async function setup(
       offsetMinutes: 0,
       commit: false,
       includeOverlaps: false,
-      fetchImportedLinks,
     },
   };
 }
@@ -128,6 +127,7 @@ test('a local export previews without mutation, flags overlap, deduplicates and 
   assert.equal((await importText(text, commit)).duplicates, 1);
   assert.equal(memory.claim(), undefined);
   assert.equal(sources.find('https://example.org/a'), undefined);
+  assert.match(sources.find('https://example.org/a', true)!, /^history /);
   await importText(text, { ...commit, includeOverlaps: true });
   assert.equal(memory.recent(10).length, 3);
 });
@@ -138,7 +138,7 @@ test('explicitly enabled historical reads become scoped grants only upon commit'
   assert.equal(sources.find('https://example.org/a'), undefined);
   await importText(text, { ...config, commit: true });
   assert.equal(memory.claim()?.url, 'https://example.org/a');
-  assert.ok(sources.find('https://example.org/a'));
+  assert.ok(sources.find('https://example.org/a', true));
   assert.equal(memory.claim(), undefined);
 });
 

@@ -18,10 +18,21 @@ export class Sources {
     db.exec(`
     CREATE TABLE IF NOT EXISTS identity (id INTEGER PRIMARY KEY CHECK(id=1),groupKey TEXT) STRICT;
     CREATE TABLE IF NOT EXISTS revisions (source TEXT PRIMARY KEY,kind TEXT,event TEXT,time INTEGER) STRICT;
-    CREATE TABLE IF NOT EXISTS grants (source TEXT,url TEXT,PRIMARY KEY(source,url)) STRICT;
+    CREATE TABLE IF NOT EXISTS grants (source TEXT,url TEXT,historical INTEGER NOT NULL,PRIMARY KEY(source,url)) STRICT;
     CREATE INDEX IF NOT EXISTS by_url ON grants(url);
     CREATE TABLE IF NOT EXISTS searches(time INTEGER NOT NULL) STRICT;
    `);
+    // Older ledgers did not distinguish imports from live posts. Deny reads
+    // of ambiguous member grants when historical fetching is off.
+    if (
+      !db
+        .prepare('PRAGMA table_info(grants)')
+        .all()
+        .some((row) => row.name === 'historical')
+    ) {
+      db.exec(`ALTER TABLE grants ADD COLUMN historical INTEGER NOT NULL DEFAULT 1;
+        UPDATE grants SET historical=0 WHERE source LIKE 'search %';`);
+    }
     db.prepare('INSERT OR IGNORE INTO identity VALUES (1,?)').run(hash(groupId));
     if (db.prepare('SELECT groupKey FROM identity').get()?.groupKey !== hash(groupId)) {
       db.close();
@@ -54,22 +65,31 @@ export class Sources {
         post.timestamp,
       );
       db.prepare('DELETE FROM grants WHERE source=?').run(source);
-      if (post.kind !== 'delete') for (const url of post.urls) this.#grant(source, url);
+      if (post.kind !== 'delete')
+        for (const url of post.urls) this.#grant(source, url, post.origin !== 'live');
       db.exec('COMMIT');
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
     }
   }
-  #grant(source: string, url: string) {
-    this.#db.prepare('INSERT OR IGNORE INTO grants VALUES(?,?)').run(source, hash(url));
+  #grant(source: string, url: string, historical: boolean) {
+    this.#db
+      .prepare('INSERT OR IGNORE INTO grants VALUES(?,?,?)')
+      .run(source, hash(url), Number(historical));
   }
   searched(trace: string, url: string) {
-    this.#grant('search ' + trace, url);
+    this.#grant('search ' + trace, url, false);
   }
-  find(url: string): string | undefined {
-    const row = this.#db.prepare('SELECT source FROM grants WHERE url=? LIMIT 1').get(hash(url));
-    return row ? String(row.source).slice(0, 39) : undefined;
+  find(url: string, includeHistory = false): string | undefined {
+    const row = this.#db
+      .prepare(
+        'SELECT source,historical FROM grants WHERE url=? AND historical<=? ORDER BY historical LIMIT 1',
+      )
+      .get(hash(url), Number(includeHistory));
+    if (!row) return;
+    const source = String(row.source).slice(0, 39);
+    return row.historical ? source.replace(/^member /, 'history ') : source;
   }
   takeSearch(now = Date.now()) {
     this.#db.prepare('DELETE FROM searches WHERE time<=?').run(now - 60_000);

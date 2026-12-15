@@ -1,5 +1,5 @@
 import { parseArgs } from 'node:util';
-import { endpoint, flag, group, run } from './common.ts';
+import { endpoint, group, run } from './common.ts';
 import { importText } from './import.ts';
 
 run(async () => {
@@ -27,7 +27,6 @@ run(async () => {
       dayFirst: !values['month-first'],
       includeOverlaps: !!values['include-overlaps'],
       commit: !!values.commit,
-      fetchImportedLinks: flag('FETCH_IMPORTED_LINKS'),
       gate: endpoint('gate-adapter', 'import'),
       core: endpoint('core', 'import'),
     },
