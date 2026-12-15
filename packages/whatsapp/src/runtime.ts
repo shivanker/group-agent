@@ -1,5 +1,6 @@
 import {
   DEFAULT_CONNECTION_CONFIG,
+  defaultReconnectPolicy,
   type UserFacingSocketConfig,
   type WASocket,
   type WAMessage,
@@ -10,7 +11,7 @@ import { type ChatEvent } from '../../../src/shared/event.ts';
 import { GateAgent, mediaHost, socketHost } from './gate.ts';
 import { onOriginals, decryptEdit } from './mutations.ts';
 import { normalize, envelope, deletion, type MediaRef } from './normalize.ts';
-import { openState, authentication, messages } from './state.ts';
+import { openState, authentication, messages, replyWindowMs } from './state.ts';
 
 export type Options = {
   groupId: string;
@@ -91,6 +92,7 @@ export function run(
   options: Options,
   createSocket: (config: UserFacingSocketConfig) => Socket,
   download: Download,
+  now: () => number = Date.now,
 ) {
   const { groupId, dataDir, gateSocket, gateToken, pairing, deliver } = options;
   if (pairing && !process.stdout.isTTY)
@@ -119,6 +121,12 @@ export function run(
       auth,
       logger,
       autoConnect: false,
+      reconnect: (context) => {
+        const retry = defaultReconnectPolicy(context);
+        if (retry === false && !closed && context.initiatedBy !== 'local')
+          console.error('WhatsApp disconnected. Check the linked device before restarting.');
+        return retry;
+      },
       agent: ws,
       fetchAgent: blocked,
       shouldIgnoreJid: (jid) => jid !== groupId,
@@ -153,7 +161,18 @@ export function run(
     function receive(frame: WAMessage, origin: 'history' | 'live') {
       if (closed || frame.key?.remoteJid !== groupId) return;
       const incoming = normalize(groupId, auth.creds.me, frame, origin);
-      if (incoming && queue.accept(incoming)) outbox.wake();
+      if (!incoming) return;
+      const { event } = incoming;
+      // A notify batch after downtime can contain old mentions. Do not
+      // answer a backlog or fetch its historical URLs by default.
+      if (
+        event.kind !== 'delete' &&
+        (pairing || event.timestamp < now() - replyWindowMs || event.timestamp > now() + 60_000)
+      ) {
+        event.origin = 'history';
+        delete event.replyHandle;
+      }
+      if (queue.accept(incoming)) outbox.wake();
     }
     const alternate = async (jid: string) => (closed ? null : queue.alternate(jid));
     onOriginals(socket.ev, groupId, (frame, origin) => {
@@ -186,6 +205,7 @@ export function run(
     });
     outbox.wake();
     return {
+      connected: () => !closed && socket.status === 'open',
       async media(handle: string): Promise<Buffer> {
         if (closed) throw new Error('WhatsApp closed');
         const ref = queue.media(handle);
@@ -202,7 +222,7 @@ export function run(
         if (closed || socket.status !== 'open') throw new Error('WhatsApp disconnected');
         if (typeof text !== 'string' || !text.trim() || text.length > 65536)
           throw new Error('Invalid WhatsApp reply');
-        const target = queue.consume(handle);
+        const target = queue.consume(handle, now());
         try {
           await socket.sendMessage(
             groupId,

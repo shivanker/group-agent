@@ -85,6 +85,7 @@ function setup(t: TestContext, paired = true) {
         };
       },
       download,
+      () => 100_000,
     );
     t.after(() => api.close());
     return { api, ev, config };
@@ -327,6 +328,7 @@ function offline(t: TestContext) {
     async () => {
       throw Error('unexpected download');
     },
+    () => 100_000,
   );
   t.after(() => api.close());
   async function flush() {
@@ -526,4 +528,50 @@ test('local group aliases resolve an encrypted edit after a PN to LID switch', a
       ['edit', key.participant, 'https://example.org/changed'],
     ],
   );
+});
+
+test('terminal disconnections notify the operator without exposing the original error', (t) => {
+  const { config, api } = setup(t).start();
+  assert.equal(api.connected(), true);
+  const logged = t.mock.method(console, 'error', () => {});
+  const policy = config.reconnect;
+  assert.ok(typeof policy === 'function');
+  const context = {
+    attempt: 1,
+    initiatedBy: 'server' as const,
+    statusCode: 401,
+    isLoggedIn: true,
+    error: new Error('secret'),
+  };
+  assert.equal(policy(context), false);
+  assert.equal(logged.mock.callCount(), 1);
+  assert.doesNotMatch(JSON.stringify(logged.mock.calls[0]?.arguments), /secret/);
+  assert.equal(policy({ ...context, statusCode: 515 }), 0);
+  assert.equal(logged.mock.callCount(), 1);
+});
+test('a delayed notify batch after downtime cannot trigger a stale reply', async (t) => {
+  const { options, events } = setup(t);
+  let ev!: WASocket['ev'];
+  const api = run(
+    options,
+    (c) => {
+      ev = makeEventBuffer(c.logger!);
+      return {
+        ev,
+        messageSecretStore: new MessageSecretStore(c.auth.keys, () => c.auth.creds.me?.id),
+        status: 'open',
+        connect: async () => {},
+        destroy: async () => ev.destroy(),
+        sendMessage: async () => undefined,
+      };
+    },
+    async () => {
+      throw Error('unexpected download');
+    },
+  );
+  t.after(() => api.close());
+  ev.emit('messages.upsert', { type: 'notify', messages: [frame] });
+  await setImmediate();
+  assert.equal(events[0]?.origin, 'history');
+  assert.equal(events[0]?.replyHandle, undefined);
 });

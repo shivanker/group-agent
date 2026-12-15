@@ -49,7 +49,10 @@ instance per deployment.
   expiring or view-once are skipped. Avoid groups with disappearing messages
   since this depends on the metadata WhatsApp delivers.
   Offline appends and phone recovery messages are marked as history and stay
-  silent. There is no subscription to bulk history events.
+  silent. There is no subscription to bulk history events. Messages received
+  during pairing, more than ten minutes old, or more than a minute ahead of
+  the host clock are treated as history. Reply handles expire ten minutes
+  after the original timestamp to avoid answering a backlog after downtime.
 - Learn phone and linked ID pairs only from the participant and alternate
   participant on accepted group messages. Keep the first known sender ID
   (prefer a linked ID when both arrive together) and use it for later sender

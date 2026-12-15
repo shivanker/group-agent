@@ -12,7 +12,7 @@ const me = { id: '1:2@s.whatsapp.net', lid: '66:2@lid' };
 const key = { remoteJid: group, id: 'msg', participant: '33@lid', fromMe: false };
 const frame = {
   key,
-  messageTimestamp: 1,
+  messageTimestamp: Math.floor(Date.now() / 1000),
   message: {
     imageMessage: {
       contextInfo: { mentionedJid: ['66@lid'] },
@@ -244,4 +244,16 @@ test('participant mappings are one-to-one, group local and learned only from acc
   const other = openState(temp(t), '100@g.us');
   assert.equal(messages(other, '100@g.us').alternate(lid), null);
   other.close();
+});
+
+test('an issued reply expires even if the worker was offline', (t) => {
+  const db = openState(temp(t), group);
+  t.after(() => db.close());
+  const queue = messages(db, group);
+  const tagged = normalize(group, me, frame, 'live')!;
+  queue.accept(tagged);
+  assert.throws(
+    () => queue.consume(tagged.event.replyHandle!, tagged.event.timestamp + 601_000),
+    /consumed/,
+  );
 });

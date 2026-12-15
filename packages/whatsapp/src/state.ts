@@ -152,6 +152,8 @@ export function authentication(db: DatabaseSync, groupId: string) {
 
 const digest = (handle: string) => createHash('sha256').update(handle).digest('hex');
 
+export const replyWindowMs = 10 * 60_000;
+
 export function messages(db: DatabaseSync, groupId: string) {
   if (!db.prepare('SELECT 1 FROM account WHERE group_id=?').get(groupId))
     throw new Error('Invalid WhatsApp group scope');
@@ -258,13 +260,13 @@ export function messages(db: DatabaseSync, groupId: string) {
         .all()
         .map((r) => String(r.id));
     },
-    consume(handle: string) {
+    consume(handle: string, now = Date.now()) {
       // A committed claim precedes any send, including the first network await.
       const row = db
         .prepare(
-          "UPDATE current SET reply=NULL WHERE reply=? AND kind='message' RETURNING id,participant",
+          "UPDATE current SET reply=NULL WHERE reply=? AND kind='message' AND timestamp BETWEEN ? AND ? RETURNING id,participant",
         )
-        .get(digest(handle));
+        .get(digest(handle), now - replyWindowMs, now + 60_000);
       if (!row) throw new Error('Invalid or consumed reply handle');
       return { id: String(row.id), participant: String(row.participant) };
     },
