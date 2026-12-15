@@ -1,0 +1,225 @@
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  eventSchema,
+  id,
+  isDirectTag,
+  type Attachment,
+  type ChatEvent,
+} from '../../shared/event.ts';
+import { maxAttempts, openStore, transaction } from './store.ts';
+
+export type Job = {
+  id: number;
+  kind: 'attachment' | 'links' | 'embed' | 'reply' | 'consolidate';
+  event: ChatEvent;
+  attachment?: Attachment;
+  attempts: number;
+};
+
+export type Passage = {
+  event: ChatEvent;
+  derived: { text: string; path: string }[];
+  pending: number;
+  failed: number;
+};
+
+type Options = {
+  dataDir: string;
+  groupId: string;
+  embeddings: boolean;
+  fetchImportedLinks: boolean;
+};
+
+function normalize(text: string) {
+  return text.trim().replace(/\s+/gu, ' ');
+}
+
+export class Memory {
+  readonly #db: DatabaseSync;
+  readonly #options: Options;
+
+  constructor(options: Options) {
+    this.#options = { ...options };
+    this.#db = openStore(options.dataDir, id.parse(options.groupId));
+  }
+
+  close(): void {
+    this.#db.close();
+  }
+
+  // Compare against originals (including revised ones) to flag ambiguous imports.
+  overlaps(timestamp: number, text: string): boolean {
+    const rows = this.#db
+      .prepare(
+        `SELECT payload FROM events WHERE kind='message'
+      AND timestamp BETWEEN ? AND ?`,
+      )
+      .iterate(timestamp - 60_000, timestamp + 60_000);
+    const wanted = normalize(text);
+    for (const { payload } of rows) {
+      const event: ChatEvent = JSON.parse(String(payload));
+      if (event.origin !== 'import' && normalize(event.text) === wanted) return true;
+    }
+    return false;
+  }
+
+  ingest(input: ChatEvent): boolean {
+    const event = eventSchema.parse(input);
+    if (event.groupId !== this.#options.groupId) throw new Error('Wrong group');
+    const db = this.#db;
+    return transaction(db, () => {
+      const { eventId, messageId, kind, timestamp } = event;
+      const result = db
+        .prepare(
+          `INSERT OR IGNORE INTO events(event_id,message_id,kind,timestamp,payload)
+        VALUES(?,?,?,?,?)`,
+        )
+        .run(eventId, messageId, kind, timestamp, JSON.stringify(event));
+      if (!result.changes) return false;
+      const source = Number(result.lastInsertRowid);
+      const old = db
+        .prepare('SELECT id,kind,timestamp,event_id FROM events WHERE message_id=? AND head=1')
+        .get(messageId);
+      // Deletions are terminal. Edits outrank a delayed original. Equal-time
+      // edits use a stable tie-break independent of transport delivery order.
+      if (old) {
+        if (old.kind === 'delete' || kind === 'message') return true;
+        if (
+          kind === 'edit' &&
+          old.kind === 'edit' &&
+          (timestamp < Number(old.timestamp) ||
+            (timestamp === old.timestamp && eventId < String(old.event_id)))
+        )
+          return true;
+        db.prepare('UPDATE events SET head=0 WHERE id=?').run(old.id!);
+        db.prepare(
+          `UPDATE jobs SET status='cancelled' WHERE source=? AND status IN ('queued','running')`,
+        ).run(old.id!);
+        // A worker awaiting model output may have read this revision even
+        // when its triggering tag or consolidation belongs to another message.
+        db.exec(`UPDATE jobs SET status=CASE WHEN attempts >= ${maxAttempts} THEN 'failed' ELSE 'queued' END,
+          reason='Context changed' WHERE status='running' AND kind IN ('reply','consolidate')`);
+      }
+      db.prepare('UPDATE events SET head=1 WHERE id=?').run(source);
+      if (kind === 'delete') return true;
+      const add = (job: Job['kind'], attachment: number | null = null) => {
+        const priority = job === 'reply' ? 0 : job === 'consolidate' ? 2 : 1;
+        db.prepare('INSERT INTO jobs(source,kind,attachment,priority) VALUES(?,?,?,?)').run(
+          source,
+          job,
+          attachment,
+          priority,
+        );
+      };
+      if (isDirectTag(event) && event.replyHandle) add('reply');
+      event.attachments.forEach((_, index) => add('attachment', index));
+      if (
+        (event.origin === 'live' || this.#options.fetchImportedLinks) &&
+        /https?:\/\//i.test(event.text)
+      )
+        add('links');
+      if (this.#options.embeddings && (event.text.trim() || event.attachments.length)) add('embed');
+      if (kind === 'message') {
+        const row = db.prepare('UPDATE config SET messages=messages+1 RETURNING messages').get();
+        if (Number(row?.messages) % 20 === 0) add('consolidate');
+      }
+      return true;
+    });
+  }
+
+  claim(): Job | undefined {
+    const db = this.#db;
+    return transaction(db, () => {
+      // A retrying attachment still blocks its own embedding. Other messages
+      // can proceed, including any urgent tagged reply.
+      const row = db
+        .prepare(
+          `SELECT j.id,j.kind,j.attachment,j.attempts,e.payload
+        FROM jobs j JOIN active e ON j.source=e.id
+        WHERE j.status='queued' AND j.ready<=?
+          AND (j.kind!='embed' OR NOT EXISTS (
+            SELECT 1 FROM jobs x WHERE x.source=j.source AND x.kind IN ('links','attachment')
+              AND x.status IN ('queued','running')))
+        ORDER BY j.priority,j.id LIMIT 1`,
+        )
+        .get(Date.now());
+      if (!row) return;
+      db.prepare("UPDATE jobs SET status='running',attempts=attempts+1 WHERE id=?").run(row.id!);
+      const event: ChatEvent = JSON.parse(String(row.payload));
+      return {
+        id: Number(row.id),
+        kind: row.kind as Job['kind'],
+        event,
+        attempts: Number(row.attempts) + 1,
+        ...(row.attachment === null
+          ? {}
+          : { attachment: event.attachments[Number(row.attachment)] }),
+      };
+    });
+  }
+
+  current(job: Job): boolean {
+    if (job.event.groupId !== this.#options.groupId) return false;
+    return !!this.#db
+      .prepare(
+        `SELECT 1 FROM jobs j JOIN active e ON j.source=e.id
+      WHERE j.id=? AND j.attempts=? AND j.status='running' AND e.event_id=? AND j.kind=?`,
+      )
+      .get(job.id, job.attempts, job.event.eventId, job.kind);
+  }
+
+  finish(job: Job): void {
+    if (this.current(job))
+      this.#db.prepare("UPDATE jobs SET status='done',reason=NULL WHERE id=?").run(job.id);
+  }
+
+  fail(job: Job, reason: string, retry: boolean): void {
+    if (!this.current(job)) return;
+    const again = retry && job.attempts < maxAttempts;
+    this.#db
+      .prepare('UPDATE jobs SET status=?,reason=?,ready=? WHERE id=?')
+      .run(
+        again ? 'queued' : 'failed',
+        reason.slice(0, 1024),
+        again ? Date.now() + 1000 * 2 ** (job.attempts - 1) : 0,
+        job.id,
+      );
+  }
+
+  enrich(job: Job, text: string, path: string): void {
+    if (!this.current(job) || (job.kind !== 'links' && job.kind !== 'attachment')) return;
+    this.#db.prepare('UPDATE jobs SET text=?,path=? WHERE id=?').run(text, path, job.id);
+  }
+
+  get(messageId: string): Passage | undefined {
+    const row = this.#db.prepare('SELECT id,payload FROM active WHERE message_id=?').get(messageId);
+    if (!row) return;
+    const passage: Passage = {
+      event: JSON.parse(String(row.payload)),
+      derived: [],
+      pending: 0,
+      failed: 0,
+    };
+    const items = this.#db
+      .prepare(
+        `SELECT status,text,path FROM jobs
+      WHERE source=? AND kind IN ('attachment','links') ORDER BY id`,
+      )
+      .all(row.id!);
+    for (const item of items) {
+      if (item.status === 'queued' || item.status === 'running') passage.pending++;
+      if (item.status === 'failed') passage.failed++;
+      if (typeof item.text === 'string')
+        passage.derived.push({ text: item.text, path: String(item.path) });
+    }
+    return passage;
+  }
+
+  recent(limit: number): Passage[] {
+    if (!Number.isSafeInteger(limit) || limit <= 0) return [];
+    return this.#db
+      .prepare(`SELECT message_id FROM active ORDER BY timestamp DESC,message_id DESC LIMIT ?`)
+      .all(limit)
+      .map((row) => this.get(String(row.message_id))!);
+  }
+}

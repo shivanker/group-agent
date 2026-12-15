@@ -1,0 +1,185 @@
+import assert from 'node:assert/strict';
+import { statSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { Memory } from '../../src/core/memory/index.ts';
+import { event, fixture, pdf, tag } from './fixtures.ts';
+
+test('one private store per group, one worker, resumable claims and no duplicate replies', (t) => {
+  const { db, options, open, close } = fixture(t);
+  assert.throws(() => db.ingest(event(1, { groupId: 'wrong' })), /group/);
+  const message = event(1, tag);
+  assert.ok(db.ingest(message));
+  assert.equal(db.ingest(message), false);
+  assert.equal(db.ingest({ ...message, eventId: 'another' }), false);
+  const job = db.claim()!;
+  assert.equal(job.kind, 'reply');
+  assert.throws(() => new Memory(options), /locked/);
+  assert.ok(db.current(job));
+  close();
+  assert.equal(statSync(join(options.dataDir, 'memory.sqlite')).mode & 0o777, 0o600);
+  assert.throws(() => new Memory({ ...options, groupId: 'wrong' }), /group/);
+  const restarted = open();
+  const resumed = restarted.claim()!;
+  assert.deepEqual(resumed, { ...job, attempts: 2 });
+  restarted.fail(job, 'stale', false);
+  restarted.finish(job);
+  assert.ok(restarted.current(resumed));
+  restarted.finish(resumed);
+  assert.equal(restarted.current(resumed), false);
+  assert.equal(open().claim(), undefined);
+});
+
+test('a job insertion error rolls back the event and all earlier work', (t) => {
+  const { options, open, close } = fixture(t);
+  const file = join(options.dataDir, 'memory.sqlite');
+  close();
+  const raw = new DatabaseSync(file);
+  raw.exec(`CREATE TRIGGER reject BEFORE INSERT ON jobs WHEN NEW.kind='links'
+    BEGIN SELECT RAISE(ABORT,'no links'); END`);
+  raw.close();
+  const db = open();
+  assert.throws(() => db.ingest(event(1, { ...tag, text: 'https://example.org' })), /no links/);
+  assert.deepEqual(db.recent(10), []);
+  assert.equal(db.claim(), undefined);
+  assert.ok(db.ingest(event(1, tag)));
+});
+
+test('only eligible live tags get priority, and historical links require opt-in', (t) => {
+  const { db } = fixture(t);
+  db.ingest(event(1, { text: 'http://example.org and HTTPS://example.org' }));
+  const variants: Partial<ReturnType<typeof event>>[] = [
+    { origin: 'history' },
+    { origin: 'import' },
+    { fromMe: true },
+    { forwarded: true },
+    { mentions: [] },
+    { mentionsSelf: false },
+    { replyHandle: undefined },
+    { kind: 'edit' },
+  ];
+  variants.forEach((variant, i) =>
+    db.ingest(
+      event(2 + i, {
+        ...tag,
+        ...variant,
+        text: 'origin' in variant ? 'https://example.org' : '',
+      }),
+    ),
+  );
+  db.ingest(event(11, tag));
+  assert.equal(db.claim()?.event.messageId, 'm11');
+  assert.equal(db.claim()?.kind, 'links');
+  assert.equal(db.claim(), undefined);
+  const enabled = fixture(t, { fetchImportedLinks: true }).db;
+  enabled.ingest(event(1, { ...tag, origin: 'import', text: 'https://example.org' }));
+  assert.equal(enabled.claim()?.kind, 'links');
+  assert.equal(enabled.claim(), undefined);
+});
+
+test('delayed bounded retries block only their own embedding, with durable item status', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const { db, open } = fixture(t, { embeddings: true });
+  const image = { ...pdf, handle: 'i'.repeat(24), kind: 'image', mime: 'image/png' } as const;
+  db.ingest(event(1, { attachments: [pdf, image], text: 'https://example.org' }));
+  const first = db.claim()!;
+  assert.deepEqual(first.attachment, pdf);
+  db.fail(first, 'temporary', true);
+  const second = db.claim()!;
+  assert.deepEqual(second.attachment, image);
+  db.enrich(second, 'poster', 'vision');
+  db.enrich(second, 'poster', 'vision');
+  db.finish(second);
+  const links = db.claim()!;
+  db.fail(links, 'permanent', false);
+  assert.equal(db.claim(), undefined);
+  assert.equal(db.get('m1')?.pending, 1);
+  assert.equal(db.get('m1')?.failed, 1);
+  db.ingest(event(2, { text: 'ready' }));
+  const other = db.claim()!;
+  assert.equal(other.event.messageId, 'm2');
+  db.finish(other);
+  const again = open();
+  assert.equal(again.claim(), undefined);
+  for (const attempt of [2, 3]) {
+    t.mock.timers.tick(1000 * 2 ** (attempt - 2));
+    const retry = again.claim()!;
+    assert.deepEqual(retry, { ...first, attempts: attempt });
+    again.enrich(first, 'stale', 'stale');
+    again.fail(retry, 'still failing', true);
+    if (attempt === 2) assert.equal(again.claim(), undefined);
+  }
+  const embed = again.claim()!;
+  assert.equal(embed.kind, 'embed');
+  again.finish(embed);
+  assert.equal(again.claim(), undefined);
+  const passage = open().get('m1')!;
+  assert.equal(passage.failed, 2);
+  assert.equal(passage.pending, 0);
+  assert.deepEqual(passage.derived, [{ text: 'poster', path: 'vision' }]);
+});
+
+test('edits cancel stale work and preserve revisions, deletion wins even before arrival', (t) => {
+  const { db, open, close, options } = fixture(t);
+  db.ingest(event(1, { attachments: [pdf], text: 'before' }));
+  const first = db.claim()!;
+  db.ingest(event(2, tag));
+  const reply = db.claim()!;
+  db.ingest(event(5, { kind: 'edit', messageId: 'm1', text: 'after', attachments: [pdf] }));
+  assert.ok(!db.current(first) && !db.current(reply));
+  db.enrich(first, 'old', 'ocr');
+  db.finish(first);
+  assert.equal(db.claim()?.attempts, 2);
+  const second = db.claim()!;
+  assert.equal(second.event.text, 'after');
+  db.ingest(event(4, { kind: 'edit', messageId: 'm1', text: 'late' }));
+  assert.ok(db.current(second));
+  assert.deepEqual(db.get('m1')?.derived, []);
+  db.ingest(event(6, { kind: 'delete', messageId: 'm1' }));
+  assert.ok(!db.current(second));
+  db.ingest(event(7, { kind: 'edit', messageId: 'm1', text: 'zombie' }));
+  db.ingest(event(8, { kind: 'delete', messageId: 'm9' }));
+  db.ingest(event(9, tag));
+  assert.equal(db.get('m1'), undefined);
+  assert.equal(db.get('m9'), undefined);
+  close();
+  const raw = new DatabaseSync(join(options.dataDir, 'memory.sqlite'), { readOnly: true });
+  assert.equal(raw.prepare("SELECT count(*) AS n FROM events WHERE message_id='m1'").get()?.n, 5);
+  raw.close();
+  const resumed = open();
+  assert.deepEqual(
+    resumed.recent(20).map((p) => p.event.messageId),
+    ['m2'],
+  );
+  assert.equal(resumed.get('m1'), undefined);
+});
+
+test('out-of-order edits have a stable winner and imports flag nearby non-import originals', (t) => {
+  for (const order of [
+    ['A', 'B'],
+    ['B', 'A'],
+  ]) {
+    const { db } = fixture(t);
+    for (const eventId of order) db.ingest(event(1, { kind: 'edit', eventId, text: eventId }));
+    db.ingest(event(1, { text: 'Hello  there', origin: 'history' }));
+    assert.equal(db.get('m1')?.event.text, 'B');
+    assert.ok(db.overlaps(61_000, 'Hello\nthere'));
+    assert.ok(!db.overlaps(61_001, 'Hello there'));
+    db.ingest(event(2, { text: 'old', origin: 'import' }));
+    assert.ok(!db.overlaps(2000, 'old'));
+  }
+});
+
+test('periodic consolidation survives restarts and counts distinct messages', (t) => {
+  const { db, open } = fixture(t);
+  for (let i = 1; i < 20; i++) {
+    db.ingest(event(i));
+    db.ingest(event(i));
+  }
+  assert.equal(db.claim(), undefined);
+  const resumed = open();
+  resumed.ingest(event(20));
+  assert.equal(resumed.claim()?.kind, 'consolidate');
+  assert.equal(resumed.claim(), undefined);
+});
