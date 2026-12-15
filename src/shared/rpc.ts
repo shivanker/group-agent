@@ -2,10 +2,10 @@
 // proxy environment variable can turn this client into an Internet transport.
 import { timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
-import { chmodSync, lstatSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
+import { chmodSync, lstatSync, unlinkSync, type Stats } from 'node:fs';
 import { createServer, request, STATUS_CODES, type IncomingMessage, type Server } from 'node:http';
 import { connect } from 'node:net';
-import { DatabaseSync } from 'node:sqlite';
+import { lockFile } from './lock.ts';
 
 export type Endpoint = { socketPath: string; token: string };
 
@@ -101,36 +101,6 @@ export function rpcServer(routes: Record<string, Route>, denied?: () => void): S
   return server;
 }
 
-function lockSocket(socketPath: string): DatabaseSync {
-  // Keep the same inode across restarts and mount points. Never open and close
-  // an existing lock outside SQLite: that drops this process's POSIX locks.
-  const file = socketPath + '.lock';
-  try {
-    writeFileSync(file, '', { flag: 'wx', mode: 0o600 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-  }
-  const stat = lstatSync(file);
-  if (
-    !stat.isFile() ||
-    stat.nlink !== 1 ||
-    stat.uid !== process.getuid?.() ||
-    (stat.mode & 0o777) !== 0o600 ||
-    stat.size !== 0
-  )
-    throw new Error('Unsafe socket lock');
-
-  const lock = new DatabaseSync(file);
-  try {
-    // No writes or journal. Closing (including process death) releases the lock.
-    lock.exec('BEGIN EXCLUSIVE');
-    return lock;
-  } catch (error) {
-    lock.close();
-    throw error;
-  }
-}
-
 async function removeStaleSocket(socketPath: string, existing: Stats) {
   if (!existing.isSocket()) throw new Error('Refusing to replace a non-socket');
 
@@ -154,7 +124,7 @@ export async function listenLocal(server: Server, socketPath: string): Promise<v
   // Linux sockaddr_un.sun_path has 108 bytes including the terminating NUL.
   if (!socketPath || socketPath.includes('\0') || Buffer.byteLength(socketPath) > 107)
     throw new Error('Invalid Unix socket path');
-  const lock = lockSocket(socketPath);
+  const lock = lockFile(socketPath + '.lock');
   try {
     const existing = lstatSync(socketPath, { throwIfNoEntry: false });
     if (existing) await removeStaleSocket(socketPath, existing);
