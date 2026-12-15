@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { AmbiguousSend, InvalidCapability, type Adapter } from '../shared/adapter.ts';
+import {
+  AdapterUnavailable,
+  AmbiguousSend,
+  InvalidCapability,
+  type Adapter,
+} from '../shared/adapter.ts';
 import { eventSchema, handle, type ChatEvent } from '../shared/event.ts';
 import { traceId } from '../shared/gateway.ts';
 import { postFromEvent } from '../shared/provenance.ts';
@@ -49,6 +54,7 @@ export function adapterServer(
     } catch (error) {
       if (error instanceof InvalidCapability) throw new RpcError(410);
       if (error instanceof AmbiguousSend) throw new RpcError(409);
+      if (error instanceof AdapterUnavailable) throw new RpcError(503);
       throw error;
     }
   }

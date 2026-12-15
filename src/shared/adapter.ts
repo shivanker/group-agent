@@ -8,3 +8,4 @@ export type Adapter = {
 
 export class InvalidCapability extends Error {}
 export class AmbiguousSend extends Error {}
+export class AdapterUnavailable extends Error {}

@@ -19,6 +19,7 @@ import {
   type downloadContentFromMessage,
 } from 'baileys';
 import qr from 'qrcode-terminal';
+import { InvalidCapability } from '../../../src/shared/adapter.ts';
 import { type ChatEvent } from '../../../src/shared/event.ts';
 import { startWhatsApp } from '../src/index.ts';
 import { run, type Options } from '../src/runtime.ts';
@@ -79,7 +80,9 @@ function setup(t: TestContext, paired = true, now = () => 100_000) {
           ev,
           messageSecretStore: new MessageSecretStore(c.auth.keys, () => c.auth.creds.me?.id),
           status: 'open',
-          connect: async () => {},
+          connect: async () => {
+            ev.emit('connection.update', { receivedPendingNotifications: true });
+          },
           destroy: async () => ev.destroy(),
           sendMessage: send,
         };
@@ -307,7 +310,7 @@ test('only a live scoped media handle can retrieve complete authenticated bytes'
   for (let i = 0; i < 33; i++) streams[2]!.write(chunk);
   streams[2]!.end();
   await oversized;
-  const revoked = assert.rejects(api.media(handle), /unavailable/);
+  const revoked = assert.rejects(api.media(handle), InvalidCapability);
   ev.emit('messages.delete', { keys: [key] });
   streams[3]!.end('revoked');
   await revoked;
@@ -452,6 +455,77 @@ function mutation(id: string, revoke = false, remoteJid = groupId): WAMessage {
       : { editedMessage: { message: { protocolMessage: action } } },
   };
 }
+
+test('an open connection cannot use a persisted handle ahead of buffered revocations', async (t) => {
+  const { events, start } = setup(t);
+  const first = start();
+  first.ev.emit('messages.upsert', { type: 'notify', messages: [frame] });
+  await setImmediate();
+  const handle = events[0]!.replyHandle!;
+  const media = events[0]!.attachments[0]!.handle;
+  await first.api.close();
+  let calls = 0;
+  const { ev, api } = start(
+    async () => {
+      calls++;
+      return undefined;
+    },
+    async () => {
+      calls++;
+      throw Error('unexpected media request');
+    },
+  );
+  ev.emit('connection.update', { connection: 'connecting', receivedPendingNotifications: false });
+  ev.emit('connection.update', { connection: 'open' });
+  assert.equal(api.connected(), false);
+  await assert.rejects(api.prepareReply(handle), /synchronizing/);
+  await assert.rejects(api.reply(handle, 'stale'), /synchronizing/);
+  await assert.rejects(api.media(media), /synchronizing/);
+  ev.buffer();
+  ev.emit('messages.upsert', { type: 'append', messages: [mutation('revoke', true)] });
+  ev.emit('connection.update', { receivedPendingNotifications: true });
+  const pending = [
+    assert.rejects(api.prepareReply(handle), /consumed/),
+    assert.rejects(api.reply(handle, 'stale'), /consumed/),
+    assert.rejects(api.media(media), /media handle/),
+  ];
+  ev.flush();
+  await Promise.all(pending);
+  assert.equal(calls, 0);
+  assert.equal(api.connected(), true);
+  assert.equal(events.at(-1)?.kind, 'delete');
+});
+
+test('a valid reply waits for an ordinary batch and spends its handle just once', async (t) => {
+  const { events, start } = setup(t);
+  let sent = 0;
+  const { ev, api } = start(async () => {
+    sent++;
+    return undefined;
+  });
+  ev.emit('messages.upsert', { type: 'notify', messages: [frame] });
+  const handle = events[0]!.replyHandle!;
+  ev.buffer();
+  const reply = api.reply(handle, 'Monday');
+  assert.equal(sent, 0);
+  ev.flush();
+  await reply;
+  assert.equal(sent, 1);
+  await assert.rejects(api.reply(handle, 'again'), /consumed/);
+});
+
+test('graceful shutdown persists buffered revocations before releasing storage', async (t) => {
+  const { events, start } = setup(t);
+  const first = start();
+  first.ev.emit('messages.upsert', { type: 'notify', messages: [frame] });
+  await setImmediate();
+  const handle = events[0]!.replyHandle!;
+  first.ev.buffer();
+  first.ev.emit('messages.delete', { keys: [key] });
+  await first.api.close();
+  await assert.rejects(start().api.prepareReply(handle), /consumed/);
+  assert.equal(events.at(-1)?.kind, 'delete');
+});
 
 test('real secondary updates cannot reintroduce rejected edits or revokes', async (t) => {
   const { socket, events, flush } = offline(t);
@@ -634,6 +708,28 @@ test('immediate shutdown persists the pending parent secret for an encrypted edi
   await second.flush();
   assert.equal(second.events.at(-1)?.kind, 'edit');
   assert.equal(second.events.at(-1)?.text, 'https://example.org/restarted');
+});
+
+test('graceful shutdown waits for an encrypted edit before reusing the account', async (t) => {
+  const fixture = setup(t);
+  const first = offline(t, fixture);
+  await first.socket.upsertMessage(
+    {
+      ...frame,
+      message: { ...frame.message, messageContextInfo: { messageSecret: secret } },
+    },
+    'notify',
+  );
+  await first.flush();
+  const handle = first.events[0]!.replyHandle!;
+  first.socket.ev.buffer();
+  first.socket.ev.emit('messages.upsert', {
+    type: 'append',
+    messages: [encryptedEdit('waiting', 101)],
+  });
+  await first.api.close();
+  await assert.rejects(fixture.start().api.prepareReply(handle), /consumed/);
+  assert.equal(fixture.events.at(-1)?.kind, 'edit');
 });
 
 test('an encrypted edit cannot supply its own alias to reconcile a different parent author', async (t) => {

@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   DEFAULT_CONNECTION_CONFIG,
   defaultReconnectPolicy,
@@ -7,7 +8,7 @@ import {
   type downloadContentFromMessage,
 } from 'baileys';
 import qr from 'qrcode-terminal';
-import { AmbiguousSend } from '../../../src/shared/adapter.ts';
+import { AdapterUnavailable, AmbiguousSend } from '../../../src/shared/adapter.ts';
 import { type ChatEvent } from '../../../src/shared/event.ts';
 import { GateAgent, mediaHost, socketHost } from './gate.ts';
 import { onOriginals, decryptEdit, preserveRecoveryFlags } from './mutations.ts';
@@ -105,6 +106,9 @@ export function run(
   const blocked = new GateAgent(gateSocket, gateToken, null);
   const cdn = new GateAgent(gateSocket, gateToken, mediaHost);
   const db = openState(dataDir, groupId);
+  const edits = new Set<Promise<void>>();
+  let caughtUp = false;
+  let stopping = false;
   let closed = false;
   let socket: Socket;
   const destroyAgents = () => {
@@ -130,7 +134,7 @@ export function run(
       autoConnect: false,
       reconnect: (context) => {
         const retry = defaultReconnectPolicy(context);
-        if (retry === false && !closed && context.initiatedBy !== 'local')
+        if (retry === false && !stopping && context.initiatedBy !== 'local')
           console.error('WhatsApp disconnected. Check the linked device before restarting.');
         return retry;
       },
@@ -153,8 +157,10 @@ export function run(
       if (!closed) save();
     });
     let announced = false;
-    socket.ev.on('connection.update', ({ qr: code, connection }) => {
-      if (closed || !pairing || !process.stdout.isTTY) return;
+    socket.ev.on('connection.update', ({ qr: code, connection, receivedPendingNotifications }) => {
+      if (connection === 'connecting' || connection === 'close') caughtUp = false;
+      if (receivedPendingNotifications != null) caughtUp = receivedPendingNotifications;
+      if (stopping || !pairing || !process.stdout.isTTY) return;
       // isNewLogin precedes the pairing acknowledgement and mandatory restart.
       // Wait for the authenticated connection before inviting the operator to stop.
       if (connection === 'open' && auth.creds.me && !announced) {
@@ -186,7 +192,7 @@ export function run(
     onOriginals(socket.ev, groupId, (frame, origin) => {
       if (closed || !auth.creds.me) return;
       if (!envelope(frame)?.secretEncryptedMessage) return receive(frame, origin);
-      void decryptEdit(groupId, auth.creds.me, frame, {
+      const edit = decryptEdit(groupId, auth.creds.me, frame, {
         getParent: (key) => socket.messageSecretStore.get(key),
         lidMapping: { getLIDForPN: alternate, getPNForLID: alternate },
       })
@@ -196,6 +202,8 @@ export function run(
         .catch(() => {
           if (!closed) console.error('Could not process encrypted WhatsApp edit.');
         });
+      edits.add(edit);
+      void edit.finally(() => edits.delete(edit));
     });
     socket.ev.on('messages.delete', (event) => {
       if (closed) return;
@@ -206,55 +214,73 @@ export function run(
       }
     });
 
+    // 'open' precedes offline delivery. A persisted handle may already have
+    // been revoked. Wait briefly for ordinary 100 ms Baileys batches, then
+    // let the worker retry a longer outage without spending the handle.
+    const connected = () => !stopping && caughtUp && socket.status === 'open';
+    async function whenReady<T>(use: () => T | Promise<T>): Promise<T> {
+      for (let attempt = 0; connected() && attempt < 40; attempt++) {
+        if (!socket.ev.isBuffering() && !edits.size) return use();
+        await delay(25);
+      }
+      throw new AdapterUnavailable('WhatsApp is synchronizing');
+    }
+
     // Managed sockets reconnect on transient failures and after a successful
     // pairing. A terminal disconnect requires operator intervention.
     void socket.connect().catch(() => {
-      if (!closed) console.error('WhatsApp connection stopped. Check the gate and linked device.');
+      if (!stopping)
+        console.error('WhatsApp connection stopped. Check the gate and linked device.');
     });
     outbox.wake();
     return {
-      connected: () => !closed && socket.status === 'open',
-      async prepareReply(handle: string) {
-        queue.checkReply(handle, now());
+      connected,
+      prepareReply(handle: string) {
+        return whenReady(() => queue.checkReply(handle, now()));
       },
       async media(handle: string): Promise<Buffer> {
-        if (closed) throw new Error('WhatsApp closed');
-        const ref = queue.media(handle);
-        try {
-          const bytes = await readMedia(ref, cdn, download);
-          if (closed) throw new Error();
-          queue.media(handle); // edits and revokes can race a download
+        const bytes = await whenReady(() =>
+          readMedia(queue.media(handle), cdn, download).catch(() => {
+            throw new Error('WhatsApp media unavailable');
+          }),
+        );
+        // Edits and revokes can arrive during the download.
+        return whenReady(() => {
+          queue.media(handle);
           return bytes;
-        } catch {
-          throw new Error('WhatsApp media unavailable');
-        }
+        });
       },
       async reply(handle: string, text: string): Promise<void> {
-        if (closed || socket.status !== 'open') throw new Error('WhatsApp disconnected');
         if (typeof text !== 'string' || !text.trim() || text.length > 65536)
           throw new Error('Invalid WhatsApp reply');
-        const target = queue.consume(handle, now());
-        try {
-          await socket.sendMessage(
-            groupId,
-            { text, linkPreview: null },
-            {
-              quoted: {
-                key: { remoteJid: groupId, fromMe: false, ...target },
-                message: { conversation: '' },
+        return whenReady(async () => {
+          const target = queue.consume(handle, now());
+          try {
+            await socket.sendMessage(
+              groupId,
+              { text, linkPreview: null },
+              {
+                quoted: {
+                  key: { remoteJid: groupId, fromMe: false, ...target },
+                  message: { conversation: '' },
+                },
               },
-            },
-          );
-        } catch {
-          // The remote side may already have accepted this send.
-          throw new AmbiguousSend('WhatsApp reply outcome unknown');
-        }
+            );
+          } catch {
+            // The remote side may already have accepted this send.
+            throw new AmbiguousSend('WhatsApp reply outcome unknown');
+          }
+        });
       },
       async close(): Promise<void> {
-        if (closed) return;
-        closed = true;
+        if (stopping) return;
+        stopping = true;
         outbox.stop();
         try {
+          // Keep the handlers and SQLite alive while persisting any final
+          // revocations or edits. Deliver the updated outbox on restart.
+          socket.ev.flush();
+          await Promise.all(edits);
           // Baileys batches secret writes until setImmediate. Closing its
           // store stops retries but does not wait for those writes.
           await socket.messageSecretStore.flush();
@@ -263,6 +289,8 @@ export function run(
           try {
             await socket.destroy();
           } finally {
+            await Promise.all(edits);
+            closed = true;
             db.close();
           }
         }

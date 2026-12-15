@@ -10,7 +10,7 @@ import { gateServers } from '../../src/gate/server.ts';
 import { Audit, newTrace } from '../../src/gate/audit.ts';
 import { Sources } from '../../src/gate/sources.ts';
 import { callLocal, listenLocal } from '../../src/shared/rpc.ts';
-import { AmbiguousSend, InvalidCapability } from '../../src/shared/adapter.ts';
+import { AdapterUnavailable, AmbiguousSend, InvalidCapability } from '../../src/shared/adapter.ts';
 import { fakeGate, memoryFor, message, question } from '../core/fixtures.ts';
 
 async function setup(
@@ -156,7 +156,8 @@ test('the adapter distinguishes unavailable service, spent capabilities and unce
     prepareReply: async (handle) => {
       if (handle.startsWith('x')) throw new InvalidCapability();
     },
-    reply: async () => {
+    reply: async (handle) => {
+      if (handle.startsWith('s')) throw new AdapterUnavailable();
       throw new AmbiguousSend();
     },
     media: async () => {
@@ -169,6 +170,7 @@ test('the adapter distinguishes unavailable service, spent capabilities and unce
   connected = true;
   await client.prepareReply!(handle);
   await assert.rejects(client.prepareReply!('x'.repeat(32)), { status: 410 });
+  await assert.rejects(client.reply('s'.repeat(32), 'Monday', newTrace()), { status: 503 });
   await assert.rejects(client.reply(handle, 'Monday', newTrace()), { status: 409 });
   await assert.rejects(client.media(handle), { status: 410 });
 });

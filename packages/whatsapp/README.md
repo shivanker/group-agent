@@ -79,8 +79,9 @@ instance per deployment.
   The adapter ignores standalone updates and authenticates encrypted edits
   directly with the Baileys helper and local group secrets. An edit cannot
   supply its own alias for parent lookup. Missing secrets prevent decryption.
-  Shutdown awaits the Baileys secret store flush before
-  closing SQLite. A crash or storage failure can still lose pending secrets.
+  On a graceful shutdown the adapter flushes buffered events, waits for
+  encrypted edits and flushes the Baileys secret store before closing SQLite.
+  A crash or storage failure can still lose pending events and secrets.
   Baileys can normalize addon keys before the adapter sees them.
 - Commit each accepted revision and its capabilities with an outbox entry.
   Failed deliveries retry in order with exponential backoff from one second
@@ -94,6 +95,9 @@ instance per deployment.
   forwarding marker gets a reply handle. Both device-qualified phone JIDs and
   linked IDs (LIDs) are recognized. `reply(handle, text)` uses only the stored
   group and message key, with an empty quote body and link previews disabled.
+  On reconnect the adapter waits for pending notifications before using reply
+  or media handles. It also checks for buffered events and encrypted edits.
+  If the account is still catching up, the worker can retry the operation.
   The handle is consumed **before** sending. A crash or ambiguous network
   result can lose the reply. Retrying cannot submit it again. This is an
   at-most-once submission policy, with no guarantee of recipient delivery.
