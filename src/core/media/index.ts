@@ -7,6 +7,7 @@
 
 import type { Attachment } from '../../shared/event.ts';
 import type { ModelClient, ModelFile } from '../../shared/models.ts';
+import { visibleText } from '../evidence.ts';
 import { MediaError } from './errors.ts';
 import { demuxers, limits } from './limits.ts';
 import { clean, formatTimestamp, formatTranscript, truncate } from './text.ts';
@@ -74,7 +75,12 @@ async function describe(
   files: ModelFile[],
   max: number,
 ): Promise<string> {
-  const reply = await models.complete({ role: 'quick', system, prompt, files });
+  const reply = await models.complete({
+    role: 'quick',
+    system,
+    prompt: visibleText(prompt),
+    files,
+  });
   return truncate(clean(typeof reply === 'string' ? reply : ''), max);
 }
 

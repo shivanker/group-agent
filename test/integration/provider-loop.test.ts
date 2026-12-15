@@ -544,6 +544,10 @@ for (const direction of directions) {
     assert.match(reply.text, /\[m2\] 2026-12-01 09:02 UTC · New schedule attached/);
     assert.match(reply.text, /\[m\d+\] 2026-12-01 09:03 UTC · Release notes \[link\]/);
     assert.ok(!reply.text.includes(signature));
+    for (const request of s.outbound) {
+      if (request.body)
+        assert.equal(request.body.includes(signature), false, 'signed URL reached a provider');
+    }
 
     const smart = s.smartCalls();
     assert.equal(smart.length, 2);

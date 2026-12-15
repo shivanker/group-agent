@@ -74,12 +74,29 @@ export function replyUrls(text: string): string[] | undefined {
   return [...new Set(urls)];
 }
 
+// Replace even ungranted and over-limit web links before provider calls. A
+// link's path, query, credentials and fragment may all be private.
+export function maskLinks(text: string, reference?: (url: string) => string): string {
+  let result = '';
+  let end = 0;
+  for (const match of outgoing.match(text) ?? []) {
+    result += text.slice(end, match.index);
+    result +=
+      reference && http.test(match.raw) && match.raw.length <= 4096
+        ? reference(match.raw)
+        : '[link]';
+    end = match.lastIndex;
+  }
+  // Include unusual forms the link parser did not recognize.
+  return (result + text.slice(end)).replace(/https?:\/\/\S+/giu, '[link]');
+}
+
 function redact(text: string) {
   const link = '[link]';
   let out = text
     .replace(/\s+/g, ' ')
     .trim()
-    .replace(/\S*(?:[\\/]\p{Cf}*){2,}[^\s\\/]\S*/gu, link)
+    .replace(/\S+/gu, (part) => (/(?:[\\/]\p{Cf}*){2}[^\s\\/]/u.test(part) ? link : part))
     .replace(new RegExp(`(?<![\\p{L}\\p{N}])(?:${schemes}|https?|ftp):(?!\\s|$)\\S*`, 'giu'), link);
   for (const match of (outgoing.match(out) ?? []).reverse())
     out = out.slice(0, match.index) + link + out.slice(match.lastIndex);

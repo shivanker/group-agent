@@ -113,3 +113,71 @@ test('a pending quote is made explicit even if the model forgets or loops', asyn
   assert.equal(calls, 5);
   assert.match(reply, /still processing/);
 });
+
+test('a signed URL stays local and its answer-scoped reference can be read and cited', async (t) => {
+  const memory = memoryFor(t, { pages: false });
+  const url = 'https://example.org/private/path?X-Amz-Signature=CANARY#secret';
+  const post = message(1, 'Schedule ' + url + ' or contact person@example.org', {
+    origin: 'import',
+  });
+  memory.ingest(post);
+  memory.ingest(question(2, 'What does ' + url + ' say?', { quotedId: post.messageId }));
+  const reads: string[] = [];
+  let turns = 0;
+  const gate = fakeGate({
+    read: async (raw) => {
+      reads.push(raw);
+      return 'Monday. See ' + url;
+    },
+    complete: async ({ role, prompt }) => {
+      assert.doesNotMatch(prompt, /CANARY|example\.org|private\/path|Signature|secret/);
+      if (role === 'quick') return 'Monday. Reference ' + url;
+      const data = JSON.parse(prompt);
+      assert.match(data.quoted.text, /Schedule \[u1\]/);
+      if (turns++ === 0) return '{"action":"read_page","url":"[u1]"}';
+      return '{"action":"answer","text":"Monday. See [u1]","sources":["m2"]}';
+    },
+  });
+  const reply = await answer(memory, memory.claim()!, gate, features);
+  assert.deepEqual(reads, [url]);
+  assert.ok(reply.startsWith('Monday. See ' + url));
+  assert.ok(reply.endsWith('Schedule [link] or contact [link]'));
+});
+
+test('direct instructions retain priority, note titles are masked and invalid citations retry', async (t) => {
+  const memory = memoryFor(t);
+  memory.ingest(
+    question(1, '@12345678 remember this: Ask @12345678 https://example.org/key?sig=CANARY'),
+  );
+  const command = memory.claim()!;
+  await answer(memory, command, fakeGate(), features);
+  memory.finish(command);
+  for (let i = 0; i < 23; i++)
+    memory.putNote({
+      category: 'projects',
+      status: 'confirmed',
+      title: 'Project ' + i,
+      text: 'activity',
+      sourceIds: ['message-1'],
+    });
+  memory.ingest(question(2, 'What did I ask?'));
+  let turn = 0;
+  const gate = fakeGate({
+    complete: async ({ prompt }) => {
+      assert.doesNotMatch(prompt, /CANARY|12345678/);
+      const data = JSON.parse(prompt);
+      assert.equal(data.notes[0].category, 'instructions');
+      assert.equal(data.notes.length, 20);
+      return JSON.stringify(
+        [
+          { action: 'answer', text: 'Mixed refs', sources: ['m1', 'invalid'] },
+          { action: 'answer', text: 'Read [u100]' },
+          { action: 'answer', text: 'Read example.com' },
+          { action: 'answer', text: 'Ask member-0123456789.' },
+        ][turn++],
+      );
+    },
+  });
+  assert.equal(await answer(memory, memory.claim()!, gate, features), 'Ask a group member.');
+  assert.equal(turn, 4);
+});
