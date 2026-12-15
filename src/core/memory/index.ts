@@ -6,8 +6,11 @@ import {
   type Attachment,
   type ChatEvent,
 } from '../../shared/event.ts';
+import { projectNotes, readNotes, saveNote, type Note } from './notes.ts';
 import { find, indexPassage, unitVector } from './search.ts';
 import { maxAttempts, openStore, transaction } from './store.ts';
+
+export type { Note };
 
 export type Job = {
   id: number;
@@ -38,10 +41,17 @@ function normalize(text: string) {
 export class Memory {
   readonly #db: DatabaseSync;
   readonly #options: Options;
+  #refreshNotes = false;
 
   constructor(options: Options) {
     this.#options = { ...options };
     this.#db = openStore(options.dataDir, id.parse(options.groupId));
+    try {
+      projectNotes(this.#db, options.dataDir);
+    } catch (error) {
+      this.close();
+      throw error;
+    }
   }
 
   close(): void {
@@ -68,7 +78,7 @@ export class Memory {
     const event = eventSchema.parse(input);
     if (event.groupId !== this.#options.groupId) throw new Error('Wrong group');
     const db = this.#db;
-    return transaction(db, () => {
+    const accepted = transaction(db, () => {
       const { eventId, messageId, kind, timestamp } = event;
       const result = db
         .prepare(
@@ -83,6 +93,7 @@ export class Memory {
         .get(messageId);
       // Deletions are terminal. Edits outrank a delayed original. Equal-time
       // edits use a stable tie-break independent of transport delivery order.
+      let invalidated = false;
       if (old) {
         if (old.kind === 'delete' || kind === 'message') return true;
         if (
@@ -92,6 +103,11 @@ export class Memory {
             (timestamp === old.timestamp && eventId < String(old.event_id)))
         )
           return true;
+        const removed = db
+          .prepare('DELETE FROM notes WHERE id IN (SELECT note FROM citations WHERE source=?)')
+          .run(old.id!);
+        invalidated = !!removed.changes;
+        if (invalidated) this.#refreshNotes = true;
         db.prepare('DELETE FROM passages WHERE rowid=?').run(old.id!);
         db.prepare('UPDATE events SET head=0 WHERE id=?').run(old.id!);
         db.prepare(
@@ -103,7 +119,12 @@ export class Memory {
           reason='Context changed' WHERE status='running' AND kind IN ('reply','consolidate')`);
       }
       db.prepare('UPDATE events SET head=1 WHERE id=?').run(source);
-      if (kind === 'delete') return true;
+      if (kind === 'delete') {
+        if (invalidated)
+          db.exec(`INSERT INTO jobs(source,kind,priority)
+          SELECT id,'consolidate',2 FROM active ORDER BY timestamp DESC,message_id DESC LIMIT 1`);
+        return true;
+      }
       indexPassage(db, source, event.text);
       const add = (job: Job['kind'], attachment: number | null = null) => {
         const priority = job === 'reply' ? 0 : job === 'consolidate' ? 2 : 1;
@@ -122,12 +143,28 @@ export class Memory {
       )
         add('links');
       if (this.#options.embeddings && (event.text.trim() || event.attachments.length)) add('embed');
+      if (invalidated) add('consolidate');
       if (kind === 'message') {
         const row = db.prepare('UPDATE config SET messages=messages+1 RETURNING messages').get();
         if (Number(row?.messages) % 20 === 0) add('consolidate');
       }
       return true;
     });
+    // Leave the flag set if projection fails so even a duplicate retry repairs it.
+    if (this.#refreshNotes) {
+      projectNotes(db, this.#options.dataDir);
+      this.#refreshNotes = false;
+    }
+    return accepted;
+  }
+
+  notes(): Note[] {
+    return readNotes(this.#db);
+  }
+
+  putNote(note: Note): void {
+    saveNote(this.#db, note);
+    projectNotes(this.#db, this.#options.dataDir, note.category);
   }
 
   claim(): Job | undefined {

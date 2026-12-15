@@ -61,6 +61,22 @@ export function openStore(dataDir: string, groupId: string): DatabaseSync {
 
         CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(body, derived);
 
+        CREATE TABLE IF NOT EXISTS notes (
+          id INTEGER PRIMARY KEY,
+          category TEXT NOT NULL,
+          title TEXT NOT NULL,
+          text TEXT NOT NULL,
+          status TEXT NOT NULL,
+          sources TEXT NOT NULL,
+          UNIQUE(category,title,text,sources)
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS citations (
+          note INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+          source INTEGER NOT NULL REFERENCES events(id),
+          PRIMARY KEY(source,note)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS note_citations ON citations(note);
+
         CREATE TABLE IF NOT EXISTS jobs (
           id INTEGER PRIMARY KEY,
           source INTEGER NOT NULL REFERENCES events(id),
