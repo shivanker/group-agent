@@ -10,7 +10,7 @@ import {
   type WAMessageContent,
   type WASocket,
 } from 'baileys';
-import { envelope, inScope } from './normalize.ts';
+import { envelope, expiring, inScope } from './normalize.ts';
 
 type Origin = 'history' | 'live';
 
@@ -58,6 +58,7 @@ export async function decryptEdit(
   frame: WAMessage,
   deps: Pick<MessageAddonDeps, 'getParent' | 'lidMapping'>,
 ): Promise<WAMessageContent | undefined> {
+  if (!inScope(groupId, frame) || expiring(frame)) return;
   const message = envelope(frame);
   const secret = message?.secretEncryptedMessage;
   if (

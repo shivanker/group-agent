@@ -58,13 +58,13 @@ function unwrap(message?: WAMessageContent | null) {
 }
 
 function content(message: WAMessageContent) {
-  const file =
-    message.imageMessage ?? message.audioMessage ?? message.videoMessage ?? message.documentMessage;
+  const video = message.videoMessage ?? message.ptvMessage;
+  const file = message.imageMessage ?? message.audioMessage ?? video ?? message.documentMessage;
   const extended = message.extendedTextMessage;
   if (!file && !extended && message.conversation == null) return;
   if (extended?.viewOnce || (file && 'viewOnce' in file && file.viewOnce)) return;
   const context = file?.contextInfo ?? extended?.contextInfo;
-  if (context?.isGroupStatus || context?.expiration) return;
+  if (context?.isGroupStatus || context?.expiration || context?.afterReadDuration) return;
   const text =
     (file && 'caption' in file ? file.caption : (extended?.text ?? message.conversation)) ?? '';
   if (!file) return { text, context };
@@ -73,7 +73,7 @@ function content(message: WAMessageContent) {
     ? 'image'
     : message.audioMessage
       ? 'audio'
-      : message.videoMessage
+      : video
         ? 'video'
         : 'pdf';
   if (!mime || !(kind === 'pdf' ? mime === 'application/pdf' : mime.startsWith(kind + '/')))
@@ -103,6 +103,11 @@ export function inScope(groupId: string, frame: WAMessage) {
     !frame.key.isViewOnce &&
     !frame.commentMetadata
   );
+}
+
+export function expiring(frame: WAMessage) {
+  // The protobuf represents even a zero expiration timestamp as a Long object.
+  return !!frame.ephemeralDuration || Number(frame.ephemeralExpirationTimestamp ?? 0) !== 0;
 }
 
 export function envelope(frame: WAMessage) {
@@ -148,6 +153,7 @@ export function normalize(
       messageId = action.key?.id;
       if (action.type === protocol.REVOKE) kind = 'delete';
       else if (action.type === protocol.MESSAGE_EDIT) {
+        if (action.ephemeralExpiration || action.afterReadDuration) return;
         kind = 'edit';
         message = unwrap(action.editedMessage);
         if (action.timestampMs) timestamp = Number(action.timestampMs);
@@ -155,6 +161,7 @@ export function normalize(
     }
   }
   if (!messageId || (!senderId && kind !== 'delete')) return;
+  if (kind !== 'delete' && expiring(frame)) return;
   if (kind === 'delete' && !timestamp) timestamp = Date.now();
   const body = kind !== 'delete' && message ? content(message) : undefined;
   if (kind === 'edit' && !body) return;

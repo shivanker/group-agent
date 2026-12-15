@@ -139,6 +139,7 @@ test('only opaque handles cross the boundary for supported attachments', () => {
     ['audio', 'audio', 'audio/ogg'],
     ['image', 'image', 'image/jpeg'],
     ['video', 'video', 'video/mp4'],
+    ['ptv', 'video', 'video/mp4'],
     ['document', 'pdf', 'application/pdf'],
   ] as const) {
     const event = live({
@@ -169,10 +170,63 @@ test('view-once text and disappearing content cannot become tag or memory events
   const message = proto.Message.decode(proto.Message.encode(flagged).finish());
   assert.equal(live({ ...base, message }), undefined);
   assert.equal(live(tag({ expiration: 3600 })), undefined);
+  assert.equal(live(tag({ afterReadDuration: 30 })), undefined);
   assert.equal(
     live({ ...base, message: { ephemeralMessage: { message: original.message } } }),
     undefined,
   );
+});
+
+test('decoded retention timers exclude originals and edits but allow explicit zeroes', () => {
+  const original = tag({ afterReadDuration: 0 });
+  const edit = {
+    ...base,
+    key: { ...key, id: 'edit' },
+    message: {
+      protocolMessage: {
+        key,
+        type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
+        editedMessage: original.message,
+      },
+    },
+  };
+  for (const frame of [original, edit]) {
+    for (const markers of [
+      { ephemeralDuration: 60 },
+      { ephemeralExpirationTimestamp: 1 },
+      { ephemeralExpirationTimestamp: 0, ephemeralDuration: 0 },
+    ]) {
+      const decoded = proto.WebMessageInfo.decode(
+        proto.WebMessageInfo.encode({ ...frame, ...markers }).finish(),
+      );
+      for (const origin of ['live', 'history'] as const) {
+        const incoming = normalize(group, me, { ...decoded, key: decoded.key! }, origin);
+        assert.equal(!!incoming, markers.ephemeralDuration === 0);
+      }
+    }
+  }
+});
+
+test('instant video notes share video privacy, media and mention checks', () => {
+  const note = {
+    mimetype: 'video/mp4',
+    directPath: '/note',
+    mediaKey: Buffer.alloc(32, 1),
+    contextInfo: { mentionedJid: ['77@lid'] },
+  };
+  const project = (ptvMessage: proto.Message.IVideoMessage) =>
+    live({ ...base, message: proto.Message.decode(proto.Message.encode({ ptvMessage }).finish()) });
+  assert.ok(project(note)?.replyHandle);
+  assert.equal(project({ ...note, viewOnce: true }), undefined);
+  assert.equal(project({ ...note, directPath: '//other' }), undefined);
+  assert.equal(project({ ...note, mediaKey: Buffer.alloc(31) }), undefined);
+  assert.equal(project({ ...note, mimetype: 'audio/ogg' }), undefined);
+  for (const contextInfo of [
+    { expiration: 10 },
+    { afterReadDuration: 10 },
+    { isGroupStatus: true },
+  ])
+    assert.equal(project({ ...note, contextInfo }), undefined);
 });
 
 test('a valid protocol target does not override replacement privacy flags', () => {
@@ -181,6 +235,7 @@ test('a valid protocol target does not override replacement privacy flags', () =
     { extendedTextMessage: { text: 'private', viewOnce: true } },
     { ephemeralMessage: { message: tag().message } },
     tag({ expiration: 3600 }).message,
+    tag({ afterReadDuration: 30 }).message,
     tag({ isGroupStatus: true }).message,
   ]) {
     assert.equal(

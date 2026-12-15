@@ -429,13 +429,18 @@ test('the real buffer can overwrite the original body or key before flush', asyn
 });
 
 const secret = Buffer.alloc(32, 17);
-function encryptedEdit(id: string, time: number, remoteJid = groupId): WAMessage {
+function encryptedEdit(
+  id: string,
+  time: number,
+  remoteJid = groupId,
+  editedMessage: proto.IMessage = { conversation: 'https://example.org/' + id },
+): WAMessage {
   const encIv = Buffer.alloc(12, time);
   const plaintext = proto.Message.encode({
     protocolMessage: {
       type: protocol.MESSAGE_EDIT,
       key: { ...key, remoteJid },
-      editedMessage: { conversation: 'https://example.org/' + id },
+      editedMessage,
       timestampMs: time * 1000 + 123,
     },
   }).finish();
@@ -491,6 +496,18 @@ test('encrypted edit origin and scope follow the authenticated envelope across b
   });
   await flush();
   await socket.upsertMessage(encryptedEdit('online', 105), 'notify');
+  await flush();
+  socket.ev.emit('messages.upsert', {
+    type: 'notify',
+    requestId: 'phone',
+    messages: [
+      { ...encryptedEdit('timed', 106), ephemeralDuration: 30 },
+      { ...encryptedEdit('expired', 107), ephemeralExpirationTimestamp: 100 },
+      encryptedEdit('after-read', 108, groupId, {
+        extendedTextMessage: { text: 'private', contextInfo: { afterReadDuration: 30 } },
+      }),
+    ],
+  });
   await flush();
   assert.deepEqual(
     events.map((e) => [e.kind, e.origin, e.text, e.timestamp]),
