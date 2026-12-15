@@ -4,7 +4,7 @@ import { listenLocal } from '../shared/rpc.ts';
 import { Audit } from '../gate/audit.ts';
 import { Sources } from '../gate/sources.ts';
 import { providers, validateKeys } from '../gate/providers.ts';
-import { offlineModels, offlineTransport } from '../gate/offline.ts';
+import { offlineModels, offlineResolve, offlineTransport } from '../gate/offline.ts';
 import { gateServers } from '../gate/server.ts';
 import { demo, endpoint, flag, group, onShutdown, readSecret, run } from './common.ts';
 
@@ -26,8 +26,8 @@ run(async () => {
       throw error;
     }
   }
-  const audit = new Audit('/audit/requests.sqlite', Number(process.env.AUDIT_DAYS ?? 30));
   const sources = new Sources('/state/sources.sqlite', group);
+  const audit = new Audit('/audit/requests.sqlite', Number(process.env.AUDIT_DAYS ?? 30));
   const prune = setInterval(() => audit.prune(), 3600_000);
   const servers = gateServers({
     audit,
@@ -38,6 +38,7 @@ run(async () => {
     pages: flag('READ_PAGES'),
     fetchImportedLinks: flag('FETCH_IMPORTED_LINKS'),
     transport: demo ? offlineTransport : undefined,
+    resolveReply: demo ? offlineResolve : undefined,
     coreToken: core.token,
     adapterToken: adapter.token,
     importToken: readSecret('import'),

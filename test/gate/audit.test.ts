@@ -58,3 +58,25 @@ test('the audit precedes I/O, keeps metadata only and recovers interrupted rows'
   );
   assert.equal(connected, false);
 });
+
+test('an active tunnel survives pruning even when open longer than retention', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ongoing-'));
+  const file = join(dir, 'log.sqlite');
+  const audit = new Audit(file, 1);
+  const reader = new DatabaseSync(file, { readOnly: true });
+  t.after(() => {
+    reader.close();
+    audit.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const tunnel = audit.begin({ trace: newTrace(), operation: 'tunnel', method: 'CONNECT' });
+  tunnel.connected();
+  audit.prune(Date.now() + 2 * 86400000);
+  tunnel.progress.bytesIn = 1234;
+  tunnel.done();
+  const closed = reader.prepare('SELECT * FROM audit').get();
+  assert.equal(closed?.reason, 'connection closed');
+  assert.equal(closed?.bytesIn, 1234);
+  audit.prune(Date.now() + 3 * 86400000);
+  assert.equal(reader.prepare('SELECT * FROM audit').get(), undefined);
+});

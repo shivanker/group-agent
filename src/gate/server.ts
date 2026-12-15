@@ -23,10 +23,7 @@ function decode(data: string) {
   return bytes;
 }
 
-async function execute(config: GateConfig, body: unknown) {
-  const parsed = operation.safeParse(body);
-  if (!parsed.success) throw new RpcError(400);
-  const args = parsed.data;
+async function execute(config: GateConfig, args: z.infer<typeof operation>) {
   const models = config.models(args.trace);
   switch (args.op) {
     case 'page':
@@ -52,13 +49,21 @@ export function gateServers(config: GateConfig) {
   // Do not hand the core a route for registering URLs, even with the wrong
   // token. Each socket is mounted only in the container that needs it.
   const onDenied = (component: 'adapter' | 'core') => () => audit.blocked(component);
-  async function guard(component: 'adapter' | 'core', run: () => unknown) {
+  async function guard(
+    component: 'adapter' | 'core',
+    run: () => unknown,
+    request?: z.infer<typeof operation>,
+  ) {
     try {
       return await run();
     } catch (error) {
-      if (error instanceof Denied) throw new RpcError(403);
+      if (error instanceof Denied) {
+        // Preflight rejections happen before an outbound attempt exists.
+        if (!error.recorded) audit.blocked(component, request?.op, request?.trace, error.reason);
+        throw new RpcError(403);
+      }
       if (error instanceof RpcError) {
-        audit.blocked(component, 'rpc', undefined, 'invalid operation');
+        audit.blocked(component, request?.op, request?.trace, 'invalid operation');
         throw error;
       }
       throw new RpcError(502);
@@ -69,7 +74,14 @@ export function gateServers(config: GateConfig) {
       '/v1/run': {
         token: config.coreToken,
         limit: 34 * 1024 * 1024,
-        run: (body) => guard('core', () => execute(config, body)),
+        run: (body) => {
+          const parsed = operation.safeParse(body);
+          if (!parsed.success) {
+            audit.blocked('core', 'rpc', undefined, 'invalid operation');
+            throw new RpcError(400);
+          }
+          return guard('core', () => execute(config, parsed.data), parsed.data);
+        },
       },
     },
     onDenied('core'),
@@ -104,6 +116,6 @@ export function gateServers(config: GateConfig) {
     onDenied('adapter'),
   );
   attachTunnel(core, audit);
-  attachTunnel(adapter, audit, config.tunnels === false ? undefined : config.adapterToken);
+  attachTunnel(adapter, audit, config.tunnels === false ? '' : config.adapterToken);
   return { core, adapter };
 }

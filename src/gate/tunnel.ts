@@ -29,7 +29,7 @@ export function attachTunnel(server: Server, audit: Audit, token?: string, open 
       token && authorized(req.headers['proxy-authorization'], token) && allowed.has(authority);
     const url = permitted ? new URL('https://' + authority) : undefined;
     const row = audit.begin({
-      component: token ? 'adapter' : 'core',
+      component: token !== undefined ? 'adapter' : 'core',
       operation: 'tunnel',
       method: 'CONNECT',
       provider: 'whatsapp',

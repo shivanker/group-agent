@@ -41,8 +41,11 @@ type Reason =
   | 'disallowed reply URL';
 
 export class Denied extends Error {
+  readonly reason: Reason;
+  recorded = false;
   constructor(reason: Reason) {
     super(reason);
+    this.reason = reason;
   }
 }
 export type Progress = { status: number | null; bytesIn: number; bytesOut: number };
@@ -83,7 +86,12 @@ export class Audit {
   }
   prune(now = Date.now()) {
     if (now < this.#pruneAt) return;
-    this.#db.prepare('DELETE FROM audit WHERE time < ?').run(now - this.#retentionMs);
+    this.#db
+      .prepare(
+        `DELETE FROM audit WHERE time+durationMs < ?
+       AND reason NOT IN ('connecting','connected')`,
+      )
+      .run(now - this.#retentionMs);
     this.#pruneAt = now + 3600_000;
   }
   // Commit the attempt before DNS or network access. A full or unwritable
@@ -136,10 +144,12 @@ export class Audit {
               ? 'approved URL'
               : 'configured operation',
         ),
-      failed: (error: unknown) =>
-        error instanceof Denied
-          ? update('blocked', error.message)
-          : update('failed', 'operation failed'),
+      failed: (error: unknown) => {
+        if (error instanceof Denied) {
+          update('blocked', error.reason);
+          error.recorded = true;
+        } else update('failed', 'operation failed');
+      },
     };
   }
   async track<T>(attempt: Attempt, run: (progress: Progress) => Promise<T>): Promise<T> {
@@ -159,7 +169,9 @@ export class Audit {
     trace = newTrace(),
     reason: Reason = 'not authorized',
   ) {
-    this.begin({ component, trace, operation, method: 'CHECK' }).failed(new Denied(reason));
+    const error = new Denied(reason);
+    this.begin({ component, trace, operation, method: 'CHECK' }).failed(error);
+    return error;
   }
   close() {
     this.#db.close();

@@ -83,7 +83,7 @@ export function adapterServer(
         try {
           await callLocal(gate, '/v1/check-reply', { text, trace });
         } catch (error) {
-          if (!(error instanceof RpcError) || error.status !== 403) throw error;
+          if (!(error instanceof RpcError) || ![403, 502].includes(error.status)) throw error;
           text = 'I couldn’t verify a link in my answer, so I’ve withheld it.';
         }
         await invoke(() => adapter.reply(target, text, trace));

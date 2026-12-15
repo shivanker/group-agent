@@ -26,6 +26,7 @@ test('edited grants are durable, scoped and revoked without storing signed URLs'
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const filename = join(dir, 'sources.sqlite');
   const sources = new Sources(filename, post.groupId);
+  assert.throws(() => new Sources(filename, post.groupId), /locked/);
   assert.throws(() => sources.post({ ...post, groupId: 'other' }), /not authorized/);
   sources.post(post);
   assert.ok(sources.find(url));

@@ -15,28 +15,35 @@ export class Sources {
   constructor(path: string, groupId: string) {
     this.#groupId = groupId;
     const db = (this.#db = new DatabaseSync(path));
-    db.exec(`
+    // Acquire the gate's writer lock before opening the shared audit log.
+    // A second gate must not mark a running instance's connections interrupted.
+    try {
+      db.exec(`
+    PRAGMA locking_mode=EXCLUSIVE;
     CREATE TABLE IF NOT EXISTS identity (id INTEGER PRIMARY KEY CHECK(id=1),groupKey TEXT) STRICT;
     CREATE TABLE IF NOT EXISTS revisions (source TEXT PRIMARY KEY,kind TEXT,event TEXT,time INTEGER) STRICT;
     CREATE TABLE IF NOT EXISTS grants (source TEXT,url TEXT,historical INTEGER NOT NULL,PRIMARY KEY(source,url)) STRICT;
     CREATE INDEX IF NOT EXISTS by_url ON grants(url);
     CREATE TABLE IF NOT EXISTS searches(time INTEGER NOT NULL) STRICT;
    `);
-    // Older ledgers did not distinguish imports from live posts. Deny reads
-    // of ambiguous member grants when historical fetching is off.
-    if (
-      !db
-        .prepare('PRAGMA table_info(grants)')
-        .all()
-        .some((row) => row.name === 'historical')
-    ) {
-      db.exec(`ALTER TABLE grants ADD COLUMN historical INTEGER NOT NULL DEFAULT 1;
+      // Older ledgers did not distinguish imports from live posts. Deny reads
+      // of ambiguous member grants when historical fetching is off.
+      if (
+        !db
+          .prepare('PRAGMA table_info(grants)')
+          .all()
+          .some((row) => row.name === 'historical')
+      ) {
+        db.exec(`ALTER TABLE grants ADD COLUMN historical INTEGER NOT NULL DEFAULT 1;
         UPDATE grants SET historical=0 WHERE source LIKE 'search %';`);
-    }
-    db.prepare('INSERT OR IGNORE INTO identity VALUES (1,?)').run(hash(groupId));
-    if (db.prepare('SELECT groupKey FROM identity').get()?.groupKey !== hash(groupId)) {
+      }
+      db.prepare('INSERT OR IGNORE INTO identity VALUES (1,?)').run(hash(groupId));
+      if (db.prepare('SELECT groupKey FROM identity').get()?.groupKey !== hash(groupId)) {
+        throw new Error('Gate belongs to another group');
+      }
+    } catch (error) {
       db.close();
-      throw new Error('Gate belongs to another group');
+      throw error;
     }
   }
   post(post: Post) {

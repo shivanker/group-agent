@@ -3,6 +3,13 @@
 import type { ModelClient } from '../shared/models.ts';
 import type { Audit } from './audit.ts';
 import type { Transport } from './network.ts';
+import { Denied } from './audit.ts';
+
+export async function offlineResolve(url: URL) {
+  if (url.hostname !== 'example.org') throw new Denied('disallowed destination');
+  // The fixture never resolves real DNS and no connection will be made.
+  return '192.0.2.1';
+}
 
 export const offlineTransport: Transport = async (req, stats) => {
   if (req.method !== 'GET' || req.url.href !== 'https://example.org/schedule')

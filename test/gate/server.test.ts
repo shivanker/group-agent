@@ -1,3 +1,6 @@
+import { DatabaseSync } from 'node:sqlite';
+import { providers } from '../../src/gate/providers.ts';
+import { resolvePresets } from '../../src/shared/presets.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -93,4 +96,49 @@ test('the two gate sockets cannot exchange capabilities or add model-controlled 
   );
   assert.equal((await client.transcribe(Buffer.from('voice'), 'audio/mpeg')).text, 'voice');
   assert.deepEqual(await client.embed('embed'), [0, 1]);
+});
+
+test('the gate records preflight denials with their trace once, without the request body', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'deny-'));
+  const path = join(dir, 'audit.sqlite');
+  const audit = new Audit(path, 1);
+  const reader = new DatabaseSync(path, { readOnly: true });
+  const sources = new Sources(':memory:', 'group');
+  const endpoint = { socketPath: join(dir, 'core'), token: 'c'.repeat(32) };
+  const presets = resolvePresets({ TRANSCRIPTION_MODEL: 'off', EMBEDDING_MODEL: 'off' });
+  const server = gateServers({
+    audit,
+    sources,
+    coreToken: endpoint.token,
+    adapterToken: 'a'.repeat(32),
+    importToken: 'i'.repeat(32),
+    pages: false,
+    search: false,
+    fetchImportedLinks: false,
+    models: (trace) => providers({ audit, presets, keys: {} }, trace),
+  });
+  t.after(() => {
+    server.core.close();
+    reader.close();
+    audit.close();
+    sources.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await listenLocal(server.core, endpoint.socketPath);
+  const trace = newTrace();
+  const gate = remoteGate(endpoint, trace);
+  await assert.rejects(gate.transcribe(Buffer.from('CANARY'), 'audio/mpeg'), { status: 403 });
+  await assert.rejects(gate.embed('CANARY'), { status: 403 });
+  await assert.rejects(gate.read('https://example.com/CANARY'), { status: 403 });
+  const rows = reader.prepare('SELECT * FROM audit ORDER BY id').all();
+  assert.deepEqual(
+    rows.map((r) => [r.operation, r.reason]),
+    [
+      ['transcribe', 'provider disabled'],
+      ['embed', 'provider disabled'],
+      ['page', 'page reading disabled'],
+    ],
+  );
+  assert.ok(rows.every((r) => r.trace === trace && r.decision === 'blocked'));
+  assert.doesNotMatch(JSON.stringify(rows), /CANARY/);
 });

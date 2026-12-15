@@ -31,6 +31,10 @@ async function setup(
     audit,
     sources,
     models: () => fakeGate(),
+    resolveReply: async () => {
+      throw new Error('Offline DNS');
+    },
+
     coreToken: 'm'.repeat(32),
     adapterToken: gate.token,
     importToken,
@@ -109,6 +113,9 @@ test('only normalized scoped events and bound handles reach the adapter and memo
   assert.equal(sent.length, 1);
   assert.doesNotMatch(sent[0]!, /other\.com/);
   assert.match(sent[0]!, /withheld/);
+  await client.reply('d'.repeat(32), 'See https://example.org/ok', newTrace());
+  assert.match(sent[1]!, /withheld/);
+  assert.doesNotMatch(sent[1]!, /example/);
 });
 
 test('a local export previews without mutation, flags overlap, deduplicates and never answers tags', async (t) => {

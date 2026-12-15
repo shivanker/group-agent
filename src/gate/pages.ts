@@ -10,6 +10,7 @@ export type WebPolicy = {
   pages: boolean;
   search: boolean;
   fetchImportedLinks?: boolean;
+  resolveReply?: (url: URL) => Promise<string>;
   transport?: Transport;
 };
 
@@ -77,12 +78,11 @@ export async function checkReply(
   policy: WebPolicy,
   trace: string,
   text: string,
-  resolve = publicIp,
+  resolve = policy.resolveReply ?? publicIp,
 ) {
   const urls = replyUrls(text);
   if (!urls) {
-    policy.audit.blocked('adapter', 'reply-link', trace, 'disallowed reply URL');
-    throw new Denied('disallowed reply URL');
+    throw policy.audit.blocked('adapter', 'reply-link', trace, 'disallowed reply URL');
   }
   for (const raw of urls) {
     // An exact URL shared by a member can be cited back to the group
