@@ -50,7 +50,22 @@ export class Sources {
     if (post.groupId !== this.#groupId) throw new Denied('not authorized');
     const db = this.#db;
     const source = 'member ' + hash(post.messageId);
+    const revision = post.kind === 'edit' ? post.eventId : hash(post.eventId);
     const old = db.prepare('SELECT * FROM revisions WHERE source=?').get(source);
+    // The gate may have acknowledged an event before the core went offline.
+    // On retry the adapter can downgrade it to history. Only tighten access
+    // to the current revision, never replace its URL set or promote it back.
+    // Older ledgers identify originals by message ID and timestamp alone.
+    if (
+      post.origin !== 'live' &&
+      post.kind !== 'delete' &&
+      old?.kind === post.kind &&
+      old.time === post.timestamp &&
+      (old.event === revision || (post.kind === 'message' && old.event === ''))
+    ) {
+      db.prepare('UPDATE grants SET historical=1 WHERE source=? AND historical=0').run(source);
+      return;
+    }
     // Keep head selection in step with the revision store, including deletes
     // arriving ahead of originals. Only edit IDs are needed to break ties.
     if (
@@ -68,7 +83,7 @@ export class Sources {
       db.prepare('INSERT OR REPLACE INTO revisions VALUES(?,?,?,?)').run(
         source,
         post.kind,
-        post.kind === 'edit' ? post.eventId : '',
+        revision,
         post.timestamp,
       );
       db.prepare('DELETE FROM grants WHERE source=?').run(source);

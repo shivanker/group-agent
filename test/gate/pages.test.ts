@@ -45,6 +45,32 @@ test('edited grants are durable, scoped and revoked without storing signed URLs'
   assert.equal(readFileSync(filename).includes('signature'), false);
 });
 
+test('only a matching revision can downgrade an existing grant and the restriction survives restart', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'retry-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'sources.sqlite');
+  const first = new Sources(file, post.groupId);
+  const edit: Post = { ...post, kind: 'edit', eventId: 'c', timestamp: 2, urls: [other] };
+  first.post(post);
+  first.post({ ...post, origin: 'history', eventId: 'b' });
+  assert.ok(first.find(url));
+  first.post(edit);
+  first.post({ ...post, origin: 'history' });
+  first.post({ ...edit, eventId: 'b', origin: 'history' });
+  assert.ok(first.find(other));
+  first.post({ ...edit, origin: 'history' });
+  first.close();
+  const sources = new Sources(file, post.groupId);
+  t.after(() => sources.close());
+  sources.post(edit);
+  assert.equal(sources.find(other), undefined);
+  assert.ok(sources.find(other, true));
+  assert.equal(sources.find(url, true), undefined);
+  sources.post({ ...post, kind: 'delete', eventId: 'd' });
+  sources.post({ ...edit, origin: 'history' });
+  assert.equal(sources.find(other, true), undefined);
+});
+
 test('a grant for a hostname never approves a longer token in the final reply', async (t) => {
   const sources = new Sources(':memory:', post.groupId);
   const audit = new Audit(':memory:', 2);

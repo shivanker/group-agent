@@ -68,6 +68,7 @@ async function setup(
   await listenLocal(broker.adapter, gate.socketPath);
   return {
     core,
+    gate,
     adapter,
     memory,
     sent,
@@ -116,6 +117,24 @@ test('only normalized scoped events and bound handles reach the adapter and memo
   await client.reply('d'.repeat(32), 'See https://example.org/ok', newTrace());
   assert.match(sent[1]!, /withheld/);
   assert.doesNotMatch(sent[1]!, /example/);
+});
+
+test('an aged retry after partial delivery removes live read access before core ingestion', async (t) => {
+  const { core, gate, deliver, memory, sources } = await setup(t);
+  const url = 'https://example.org/draft';
+  const event = message(1, 'Schedule ' + url);
+  const first = delivery(event.groupId, { ...core, token: 'x'.repeat(32) }, gate);
+  await assert.rejects(first(event));
+  assert.ok(sources.find(url));
+  assert.equal(memory.get(event.messageId), undefined);
+
+  await deliver({ ...event, origin: 'history' });
+  assert.equal(memory.get(event.messageId)?.event.origin, 'history');
+  assert.equal(memory.claim(), undefined);
+  assert.equal(sources.find(url), undefined);
+  assert.match(sources.find(url, true)!, /^history /);
+  await deliver(event);
+  assert.equal(sources.find(url), undefined);
 });
 
 test('a local export previews without mutation, flags overlap, deduplicates and never answers tags', async (t) => {
