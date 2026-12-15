@@ -8,7 +8,7 @@ For example, a voice note proposes Friday. A revised schedule later confirms Mon
 
 ## Try it without an account
 
-Use a Linux host with Node 24.14+ in the 24.x line, npm, Docker Engine and a recent Docker Compose plugin. Run as a non-root user with Docker access. The images target x86-64 and ARM64. The first build needs internet access to download dependencies.
+Use a Linux host with Node 24.14+ in the 24.x line, npm, rootful Docker Engine and a recent Docker Compose plugin. Run as a non-root user with Docker access. The images target x86-64 and ARM64. The first build needs internet access to download dependencies.
 
 ```sh
 npm run demo

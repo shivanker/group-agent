@@ -1,6 +1,6 @@
 # Operating a single group
 
-Use a trusted, always-on Linux machine with a persistent local filesystem that supports SQLite locks and Unix sockets. Keep the clock synchronized. The supported setup uses Node 24.14+ in the 24.x line, Docker Engine and the Compose plugin. Development and verification used Node 24.20.0 and Compose 5.8 on Linux. Use a non-root account. Docker access is privileged.
+Use a trusted, always-on Linux machine with a persistent local filesystem that supports SQLite locks and Unix sockets. Keep the clock synchronized. The supported setup uses Node 24.14+ in the 24.x line, rootful Docker Engine and the Compose plugin. The containers run as your unprivileged host UID and GID to access private bind mounts. Rootless Docker and user namespace remapping require a different ID mapping and are unsupported. Development and verification used Node 24.20.0 and Compose 5.8 on Linux. Use a non-root account. Docker access is privileged.
 
 ## Verify the host
 
@@ -79,7 +79,7 @@ docker compose --env-file .env.live run --rm --no-deps -T import \
   --offset-minutes=0 --commit < /private/path/chat.txt
 ```
 
-The first command previews without writes or provider requests. Set `--month-first` for month/day dates. Use the local offset east of UTC, such as `--offset-minutes=330`. It is fixed for the whole file. Check daylight-saving transitions and localized formats manually. The parser handles common Android and iOS formats, with English heuristics for system notices and missing media. Pasted chat-like lines can look like new messages. Names in an export cannot reliably be matched to live senders.
+The first command previews without writes or provider requests. Set `--month-first` for month/day dates. Use an integer offset in minutes east of UTC from −720 to 840, such as `--offset-minutes=330`. It is fixed for the whole file. Check daylight-saving transitions and localized formats manually. The parser handles common Android and iOS formats, with English heuristics for system notices and missing media. Pasted chat-like lines can look like new messages. Names in an export cannot reliably be matched to live senders.
 
 Reruns with identical text and date settings deduplicate by stable IDs. Similar text within one minute of a live original is flagged and skipped unless `--include-overlaps` is specified. Commits are incremental. After interruption rerun the same command. Historical tags cannot trigger replies or create standing instructions. Even with historical page reads disabled, committed messages can be embedded and summarized. An exact shared URL can be cited back to the group.
 
@@ -87,7 +87,7 @@ Reruns with identical text and date settings deduplicate by stable IDs. Similar 
 
 The default listener is published only on `127.0.0.1`. For remote use, [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) can proxy an HTTPS port to that loopback address. Anyone allowed to reach this port by your tailnet policy can read the audit. Keep it off public Funnel routes.
 
-For the demo, inspect `tailscale serve status` and choose an unused HTTPS port. In `.env.demo` set `VIEWER_SERVE_ORIGIN=https://machine.example.ts.net:4663`, substituting the exact machine DNS name and port. Use no trailing slash. Only that origin is accepted alongside loopback. The listener ignores forwarded host headers.
+For the demo, inspect `tailscale serve status` and choose an unused HTTPS port. In `.env.demo` set `VIEWER_SERVE_ORIGIN=https://machine.example.ts.net:4663`, substituting the exact machine DNS name and port. Omit the trailing slash and omit the port when using HTTPS on 443. Only that origin is accepted alongside loopback. The listener ignores forwarded host headers.
 
 ```sh
 docker compose --env-file .env.demo up -d --build --wait --no-deps viewer
