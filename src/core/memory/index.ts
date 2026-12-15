@@ -8,7 +8,7 @@ import {
 } from '../../shared/event.ts';
 import { projectNotes, readNotes, saveNote, type Note } from './notes.ts';
 import { find, indexPassage, unitVector } from './search.ts';
-import { maxAttempts, openStore, transaction } from './store.ts';
+import { maxAttempts, openStore, transaction, type Options } from './store.ts';
 
 export type { Note };
 
@@ -27,13 +27,6 @@ export type Passage = {
   failed: number;
 };
 
-type Options = {
-  dataDir: string;
-  groupId: string;
-  embeddings: boolean;
-  fetchImportedLinks: boolean;
-};
-
 function normalize(text: string) {
   return text.trim().replace(/\s+/gu, ' ');
 }
@@ -45,7 +38,8 @@ export class Memory {
 
   constructor(options: Options) {
     this.#options = { ...options };
-    this.#db = openStore(options.dataDir, id.parse(options.groupId));
+    id.parse(options.groupId);
+    this.#db = openStore(this.#options);
     try {
       projectNotes(this.#db, options.dataDir);
     } catch (error) {

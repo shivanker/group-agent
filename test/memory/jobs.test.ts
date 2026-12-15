@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -182,4 +183,50 @@ test('periodic consolidation survives restarts and counts distinct messages', (t
   resumed.ingest(event(20));
   assert.equal(resumed.claim()?.kind, 'consolidate');
   assert.equal(resumed.claim(), undefined);
+});
+
+test('a rejected second opener cannot release the first worker lock to another process', (t) => {
+  const { options } = fixture(t);
+  assert.throws(() => new Memory(options), /locked/);
+  const probe = `
+    import { DatabaseSync } from 'node:sqlite';
+    import assert from 'node:assert/strict';
+    const db = new DatabaseSync(process.argv[1]);
+    assert.throws(() => db.exec('BEGIN IMMEDIATE'), /locked/);
+    db.close();
+  `;
+  const worker = spawnSync(
+    process.execPath,
+    ['--input-type=module', '-e', probe, join(options.dataDir, 'memory.sqlite')],
+    { encoding: 'utf8' },
+  );
+  assert.equal(worker.status, 0, worker.stderr);
+});
+
+test('restart honors disabled historical fetches and embeddings, even if previously claimed', (t) => {
+  const { db, options, open } = fixture(t, { embeddings: true, fetchImportedLinks: true });
+  db.ingest(event(1, { origin: 'import', text: 'https://example.org' }));
+  assert.equal(db.claim()?.kind, 'links');
+  db.ingest(event(2, { text: 'https://example.org' }));
+  options.embeddings = false;
+  options.fetchImportedLinks = false;
+  const resumed = open();
+  const live = resumed.claim()!;
+  assert.equal(live.event.messageId, 'm2');
+  resumed.finish(live);
+  assert.equal(resumed.claim(), undefined);
+  assert.equal(resumed.get('m1')?.pending, 0);
+});
+
+test('a crash between durable result and finish does not repeat provider work', (t) => {
+  const { db, open } = fixture(t, { embeddings: true });
+  db.ingest(event(1, { attachments: [pdf] }));
+  db.enrich(db.claim()!, 'schedule', 'vision');
+  const resumed = open();
+  const embed = resumed.claim()!;
+  assert.equal(embed.kind, 'embed');
+  resumed.setEmbedding(embed, [1, 0]);
+  const again = open();
+  assert.equal(again.claim(), undefined);
+  assert.equal(again.search('', [1, 0])[0]?.derived[0]?.text, 'schedule');
 });

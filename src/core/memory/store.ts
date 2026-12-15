@@ -1,4 +1,4 @@
-import { closeSync, constants, fchmodSync, mkdirSync, openSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -16,14 +16,28 @@ export function transaction<T>(db: DatabaseSync, operation: () => T): T {
 
 export const maxAttempts = 3;
 
-export function openStore(dataDir: string, groupId: string): DatabaseSync {
+export type Options = {
+  dataDir: string;
+  groupId: string;
+  embeddings: boolean;
+  fetchImportedLinks: boolean;
+};
+
+export function openStore({
+  dataDir,
+  groupId,
+  embeddings,
+  fetchImportedLinks,
+}: Options): DatabaseSync {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const file = join(dataDir, 'memory.sqlite');
-  const fd = openSync(file, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
-  try {
-    fchmodSync(fd, 0o600);
-  } finally {
-    closeSync(fd);
+  // Never open/close an existing SQLite file outside SQLite. Closing even
+  // a second descriptor can drop the process's POSIX locks on that file.
+  const existing = lstatSync(file, { throwIfNoEntry: false });
+  if (!existing) writeFileSync(file, '', { flag: 'wx', mode: 0o600 });
+  else {
+    if (!existing.isFile()) throw new Error('Invalid memory file');
+    chmodSync(file, 0o600);
   }
 
   const db = new DatabaseSync(file);
@@ -92,9 +106,24 @@ export function openStore(dataDir: string, groupId: string): DatabaseSync {
         ) STRICT;
         CREATE INDEX IF NOT EXISTS source_jobs ON jobs(source);
         CREATE INDEX IF NOT EXISTS queue ON jobs(priority,id) WHERE status='queued';
+        CREATE INDEX IF NOT EXISTS running ON jobs(kind) WHERE status='running';
+
+        -- A crash may happen between persisting a complete result and finish().
+        UPDATE jobs SET status='done',reason=NULL WHERE status='running' AND
+          (text IS NOT NULL OR (kind='embed' AND EXISTS (
+            SELECT 1 FROM events WHERE id=jobs.source AND embedding IS NOT NULL
+          )));
         UPDATE jobs SET status=CASE WHEN attempts >= ${maxAttempts} THEN 'failed' ELSE 'queued' END,
           reason='Interrupted' WHERE status='running';
       `);
+      if (!embeddings)
+        db.exec(`UPDATE jobs SET status='cancelled',reason='Embeddings disabled'
+        WHERE status='queued' AND kind='embed'`);
+      if (!fetchImportedLinks)
+        db.exec(`UPDATE jobs SET status='cancelled',reason='Historical links disabled'
+        WHERE status='queued' AND kind='links' AND EXISTS (
+          SELECT 1 FROM events WHERE id=jobs.source AND json_extract(payload,'$.origin')!='live'
+        )`);
     });
     return db;
   } catch (error) {
