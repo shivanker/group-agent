@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -35,6 +36,23 @@ test('account state is private, exclusive and bound to one group', async (t) => 
   assert.equal(statSync(join(dir, 'whatsapp')).mode & 0o777, 0o700);
   assert.equal(statSync(file).mode & 0o777, 0o600);
   assert.throws(() => openState(dir, group), /locked/);
+  const probe = spawnSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `
+   import {DatabaseSync} from 'node:sqlite';
+   import assert from 'node:assert/strict';
+   const db=new DatabaseSync(process.argv[1]);
+   assert.throws(()=>db.exec('BEGIN IMMEDIATE'),/locked/);
+   db.close();
+  `,
+      file,
+    ],
+    { encoding: 'utf8' },
+  );
+  assert.equal(probe.status, 0, probe.stderr);
   assert.throws(() => messages(db, '999@g.us'));
   const { auth, save } = authentication(db, group);
   auth.creds.me = { ...me, name: 'SECRET' };

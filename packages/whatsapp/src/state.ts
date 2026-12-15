@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
@@ -25,19 +25,21 @@ function transaction<T>(db: DatabaseSync, work: () => T): T {
   }
 }
 
-function secure(path: string, flags: number, mode: number) {
-  const fd = openSync(path, flags | constants.O_NOFOLLOW, mode);
-  try {
-    const stat = fstatSync(fd);
-    if (
-      stat.uid !== process.getuid?.() ||
-      (!stat.isDirectory() && (!stat.isFile() || stat.nlink !== 1))
-    )
-      throw new Error('Unsafe WhatsApp storage');
-    fchmodSync(fd, mode);
-  } finally {
-    closeSync(fd);
+function secure(path: string, directory: boolean) {
+  // Closing a second file descriptor outside SQLite would release all POSIX
+  // locks held by this process on the same database inode.
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat && !directory) {
+    writeFileSync(path, '', { flag: 'wx', mode: 0o600 });
+    return;
   }
+  if (
+    !stat ||
+    stat.uid !== process.getuid?.() ||
+    (directory ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1)
+  )
+    throw new Error('Unsafe WhatsApp storage');
+  chmodSync(path, directory ? 0o700 : 0o600);
 }
 
 export function openState(dataDir: string, groupId: string) {
@@ -45,9 +47,9 @@ export function openState(dataDir: string, groupId: string) {
     throw new Error('Invalid WhatsApp group');
   const dir = join(dataDir, 'whatsapp');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  secure(dir, constants.O_DIRECTORY | constants.O_RDONLY, 0o700);
+  secure(dir, true);
   const file = join(dir, 'state.sqlite');
-  secure(file, constants.O_CREAT | constants.O_RDWR, 0o600);
+  secure(file, false);
   const db = new DatabaseSync(file);
   try {
     db.exec(`
