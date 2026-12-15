@@ -20,6 +20,7 @@ export type Job = {
   attachment?: Attachment;
   url?: string;
   attempts: number;
+  generation: number;
 };
 
 export type Passage = {
@@ -111,7 +112,8 @@ export class Memory {
         ).run(old.id!);
         // A worker awaiting model output may have read this revision even
         // when its triggering tag or consolidation belongs to another message.
-        db.exec(`UPDATE jobs SET status=CASE WHEN attempts >= ${maxAttempts} THEN 'failed' ELSE 'queued' END,
+        // A changed source invalidates the old claim, not the retry budget.
+        db.exec(`UPDATE jobs SET status='queued',generation=generation+1,attempts=attempts-1,
           reason='Context changed' WHERE status='running' AND kind IN ('reply','consolidate')`);
       }
       db.prepare('UPDATE events SET head=1 WHERE id=?').run(source);
@@ -173,20 +175,26 @@ export class Memory {
   claim(lane: 'all' | 'reply' | 'background' = 'all'): Job | undefined {
     const db = this.#db;
     return transaction(db, () => {
-      // A retrying attachment still blocks its own embedding. Other messages
-      // can proceed, including any urgent tagged reply.
+      // Give a tag's own or quoted evidence up to 90s to settle. This does
+      // not occupy the reply lane or consume an attempt. Other tags can pass.
+      const now = Date.now();
       const row = db
         .prepare(
-          `SELECT j.id,j.kind,j.attachment,j.url,j.attempts,e.payload
+          `SELECT j.id,j.kind,j.attachment,j.url,j.attempts,j.generation,e.payload
         FROM jobs j JOIN active e ON j.source=e.id
         WHERE j.status='queued' AND j.ready<=?
           AND (?='all' OR (?='reply')=(j.kind='reply'))
+          AND (j.kind!='reply' OR e.timestamp<=? OR NOT EXISTS (
+            SELECT 1 FROM jobs x
+            WHERE x.source IN (j.source, (SELECT id FROM active
+              WHERE message_id=json_extract(e.payload,'$.quotedId')))
+              AND x.kind IN ('links','attachment') AND x.status IN ('queued','running')))
           AND (j.kind!='embed' OR NOT EXISTS (
             SELECT 1 FROM jobs x WHERE x.source=j.source AND x.kind IN ('links','attachment')
               AND x.status IN ('queued','running')))
         ORDER BY j.priority,j.id LIMIT 1`,
         )
-        .get(Date.now(), lane, lane);
+        .get(now, lane, lane, now - 90_000);
       if (!row) return;
       db.prepare("UPDATE jobs SET status='running',attempts=attempts+1 WHERE id=?").run(row.id!);
       const event: ChatEvent = JSON.parse(String(row.payload));
@@ -195,6 +203,7 @@ export class Memory {
         kind: row.kind as Job['kind'],
         event,
         attempts: Number(row.attempts) + 1,
+        generation: Number(row.generation),
         ...(typeof row.url === 'string' ? { url: row.url } : {}),
         ...(row.attachment === null
           ? {}
@@ -208,9 +217,9 @@ export class Memory {
     return !!this.#db
       .prepare(
         `SELECT 1 FROM jobs j JOIN active e ON j.source=e.id
-      WHERE j.id=? AND j.attempts=? AND j.status='running' AND e.event_id=? AND j.kind=?`,
+      WHERE j.id=? AND j.attempts=? AND j.generation=? AND j.status='running' AND e.event_id=? AND j.kind=?`,
       )
-      .get(job.id, job.attempts, job.event.eventId, job.kind);
+      .get(job.id, job.attempts, job.generation, job.event.eventId, job.kind);
   }
 
   finish(job: Job): void {

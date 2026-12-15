@@ -132,7 +132,10 @@ test('edits cancel stale work and preserve revisions, deletion wins even before 
   assert.ok(!db.current(first) && !db.current(reply));
   db.enrich(first, 'old', 'ocr');
   db.finish(first);
-  assert.equal(db.claim()?.attempts, 2);
+  const renewed = db.claim()!;
+  assert.equal(renewed.attempts, 1);
+  assert.equal(renewed.generation, reply.generation + 1);
+  assert.ok(!db.current(reply));
   const second = db.claim()!;
   assert.equal(second.event.text, 'after');
   db.ingest(event(4, { kind: 'edit', messageId: 'm1', text: 'late' }));
@@ -256,4 +259,50 @@ test('a backlog yields independent consolidation windows', (t) => {
   assert.equal(db.seen('e41'), false);
   assert.equal(db.through(db.claim()!.event.eventId, 20)[0]?.event.messageId, 'm1');
   assert.equal(db.through(db.claim()!.event.eventId, 20)[0]?.event.messageId, 'm21');
+});
+
+test('waiting for own and quoted evidence leaves other tags runnable until the deadline', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 100_000 });
+  const { db, open } = fixture(t);
+  const time = { timestamp: Date.now() };
+  db.ingest(event(1, { ...time, ...tag, attachments: [pdf] }));
+  db.ingest(event(2, { ...time, text: 'https://example.org' }));
+  db.ingest(event(3, { ...time, ...tag, quotedId: 'm2' }));
+  db.ingest(event(4, { ...time, ...tag }));
+  const separate = db.claim('reply')!;
+  assert.equal(separate.event.messageId, 'm4');
+  db.finish(separate);
+  assert.equal(db.claim('reply'), undefined);
+  const job = db.claim('background')!;
+  db.enrich(job, 'The file confirms Monday.', 'pdf');
+  db.finish(job);
+  const ready = db.claim('reply')!;
+  assert.equal(ready.event.messageId, 'm1');
+  assert.equal(ready.attempts, 1);
+  db.finish(ready);
+  const resumed = open();
+  t.mock.timers.tick(89_999);
+  assert.equal(resumed.claim('reply'), undefined);
+  t.mock.timers.tick(1);
+  const timeout = resumed.claim('reply')!;
+  assert.equal(timeout.event.messageId, 'm3');
+  assert.equal(timeout.attempts, 1);
+  assert.equal(resumed.get('m2')?.pending, 1);
+});
+
+test('changes to context do not exhaust attempts or restore a stale claim', (t) => {
+  const { db } = fixture(t);
+  db.ingest(event(1));
+  db.ingest(event(2, tag));
+  let job = db.claim('reply')!;
+  for (let edit = 3; edit < 9; edit++) {
+    const stale = job;
+    db.ingest(event(edit, { kind: 'edit', messageId: 'm1', text: 'revision ' + edit }));
+    job = db.claim('reply')!;
+    assert.equal(job.attempts, 1);
+    db.finish(stale);
+    assert.ok(!db.current(stale) && db.current(job));
+  }
+  db.finish(job);
+  assert.equal(db.claim(), undefined);
 });

@@ -104,6 +104,7 @@ export function openStore({
           priority INTEGER NOT NULL,
           status TEXT NOT NULL DEFAULT 'queued',
           attempts INTEGER NOT NULL DEFAULT 0,
+          generation INTEGER NOT NULL DEFAULT 0,
           ready INTEGER NOT NULL DEFAULT 0,
           reason TEXT,
           text TEXT,
@@ -121,6 +122,13 @@ export function openStore({
         UPDATE jobs SET status=CASE WHEN attempts >= ${maxAttempts} THEN 'failed' ELSE 'queued' END,
           reason='Interrupted' WHERE status='running';
       `);
+      if (
+        !db
+          .prepare('PRAGMA table_info(jobs)')
+          .all()
+          .some((row) => row.name === 'generation')
+      )
+        db.exec('ALTER TABLE jobs ADD COLUMN generation INTEGER NOT NULL DEFAULT 0');
       if (!embeddings)
         db.exec(`UPDATE jobs SET status='cancelled',reason='Embeddings disabled'
         WHERE status='queued' AND kind='embed'`);
