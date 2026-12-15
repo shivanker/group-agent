@@ -116,7 +116,12 @@ export function run(
     const { auth, save } = authentication(db, groupId);
     if (!auth.creds.me && !pairing) throw new Error('WhatsApp requires explicit pairing');
     const queue = messages(db, groupId);
-    const outbox = forward(queue, deliver);
+    // Recheck on every attempt. Even the first delivery may have spent
+    // the entire live window behind another event or waiting for a restart.
+    const outbox = forward(queue, (event) => {
+      checkFreshness(event);
+      return deliver(event);
+    });
     const logger = DEFAULT_CONNECTION_CONFIG.logger.child({});
     logger.level = 'silent';
     socket = createSocket({
@@ -162,20 +167,19 @@ export function run(
       }
     });
 
+    function checkFreshness(event: ChatEvent) {
+      if (event.kind === 'delete' || event.origin !== 'live') return;
+      const age = now() - event.timestamp;
+      if (pairing || age > replyWindowMs || age < -60_000) {
+        event.origin = 'history';
+        delete event.replyHandle;
+      }
+    }
     function receive(frame: WAMessage, origin: 'history' | 'live') {
       if (closed || frame.key?.remoteJid !== groupId) return;
       const incoming = normalize(groupId, auth.creds.me, frame, origin);
       if (!incoming) return;
-      const { event } = incoming;
-      // A notify batch after downtime can contain old mentions. Do not
-      // answer a backlog or fetch its historical URLs by default.
-      if (
-        event.kind !== 'delete' &&
-        (pairing || event.timestamp < now() - replyWindowMs || event.timestamp > now() + 60_000)
-      ) {
-        event.origin = 'history';
-        delete event.replyHandle;
-      }
+      checkFreshness(incoming.event);
       if (queue.accept(incoming)) outbox.wake();
     }
     const alternate = async (jid: string) => (closed ? null : queue.alternate(jid));

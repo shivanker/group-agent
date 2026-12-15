@@ -52,8 +52,10 @@ instance per deployment.
   Offline appends and phone recovery messages are marked as history and stay
   silent. There is no subscription to bulk history events. Messages received
   during pairing, more than ten minutes old, or more than a minute ahead of
-  the host clock are treated as history. Reply handles expire ten minutes
-  after the original timestamp to avoid answering a backlog after downtime.
+  the host clock are treated as history. The adapter checks the time again
+  before each outbox delivery. Expired messages keep their event IDs and
+  arrive as history without reply handles, so the core skips replies and
+  leaves link fetching off by default.
 - Learn phone and linked ID pairs only from the participant and alternate
   participant on accepted group messages. Keep the first known sender ID
   (prefer a linked ID when both arrive together) and use it for later sender

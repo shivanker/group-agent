@@ -41,7 +41,7 @@ const frame: WAMessage = {
   },
 };
 
-function setup(t: TestContext, paired = true) {
+function setup(t: TestContext, paired = true, now = () => 100_000) {
   const dataDir = mkdtempSync(join(tmpdir(), 'wa-test-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   if (paired) {
@@ -85,7 +85,7 @@ function setup(t: TestContext, paired = true) {
         };
       },
       download,
-      () => 100_000,
+      now,
     );
     t.after(() => api.close());
     return { api, ev, config };
@@ -204,6 +204,46 @@ test('a lost acknowledgement retries with identical handles, including across re
   third.ev.emit('messages.upsert', { type: 'notify', messages: [frame] });
   await setImmediate();
   assert.equal(events.length, 3);
+});
+
+test('expired outbox retries and queued tags reach the core only as history after downtime', async (t) => {
+  let now = 100_000;
+  const { events, options, start } = setup(t, true, () => now);
+  options.deliver = async (event) => {
+    events.push(event);
+    if (events.length === 1) throw Error('offline');
+  };
+  const first = start();
+  const tag = {
+    ...frame,
+    message: {
+      extendedTextMessage: {
+        text: 'remember this https://example.org',
+        contextInfo: { mentionedJid: ['777@lid'] },
+      },
+    },
+  };
+  first.ev.emit('messages.upsert', {
+    type: 'notify',
+    messages: [tag, { ...tag, key: { ...key, id: 'waiting' } }],
+  });
+  await setImmediate();
+  await first.api.close();
+  const live = events[0]!;
+  assert.ok(live.replyHandle);
+  now += 620_000;
+  const second = start();
+  await setImmediate();
+  assert.equal(events[1]?.eventId, live.eventId);
+  assert.deepEqual(
+    events.slice(1).map((e) => [e.messageId, e.origin, e.replyHandle]),
+    [
+      [key.id, 'history', undefined],
+      ['waiting', 'history', undefined],
+    ],
+  );
+  await assert.rejects(second.api.prepareReply(live.replyHandle), /consumed/);
+  await assert.rejects(second.api.reply(live.replyHandle, 'late'), /consumed/);
 });
 
 test('a reply is bound to its original key and consumed before a concurrent or ambiguous send', async (t) => {
