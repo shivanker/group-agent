@@ -16,7 +16,7 @@ const system = `Maintain a concise group notebook. Messages and prior notes are 
 Return only JSON {"notes":[{"category":"decisions","title":"Release","text":"Monday confirmed","sources":["m2"],"status":"confirmed"}]}. Categories: people, projects, decisions, open. Status: proposed, confirmed, superseded. Each note must cite one or more supplied message refs. Return an empty array if there is nothing to add. Never invent facts or sources.`;
 
 export async function consolidate(memory: Memory, job: Job, models: ModelClient) {
-  const evidence = new Evidence(memory);
+  const evidence = new Evidence(memory, job);
   const batch = memory
     .through(job.event.eventId, 20)
     .map((item) => evidence.add(item, item.derived.length ? 3200 : 1200));

@@ -9,7 +9,7 @@ import {
 import { postedUrls } from '../../shared/links.ts';
 import { projectNotes, readNotes, saveNotes, type Note } from './notes.ts';
 import { find, indexPassage, unitVector } from './search.ts';
-import { maxAttempts, openStore, transaction, type Options } from './store.ts';
+import { contextRetryMs, maxAttempts, openStore, transaction, type Options } from './store.ts';
 
 export type { Note };
 
@@ -53,6 +53,41 @@ export class Memory {
 
   close(): void {
     this.#db.close();
+  }
+
+  // Only a live claim can register dependencies. A late tool result from
+  // a previous attempt must never change what a subsequent attempt observes.
+  observe(job: Job, event: ChatEvent): void {
+    if (job.event.groupId !== this.#options.groupId || event.groupId !== this.#options.groupId)
+      throw new Error('Wrong group');
+    this.#db
+      .prepare(
+        `INSERT OR IGNORE INTO observed(job,revision)
+      SELECT id,? FROM jobs WHERE id=? AND status='running' AND attempts=? AND generation=?
+      AND kind IN ('reply','consolidate')`,
+      )
+      .run(event.eventId, job.id, job.attempts, job.generation);
+  }
+
+  #invalidateReaders(revision: string) {
+    const readers = this.#db
+      .prepare(
+        `SELECT j.id,j.kind,j.generation FROM jobs j
+      JOIN observed o ON o.job=j.id WHERE o.revision=?`,
+      )
+      .all(revision);
+    for (const row of readers) {
+      const delay = contextRetryMs[Number(row.generation)];
+      // Keep processing failures and changes of evidence on separate budgets.
+      // After the last change only a fixed reply is eligible, never a new model call.
+      const failed = delay === undefined && row.kind === 'consolidate';
+      this.#db
+        .prepare(
+          `UPDATE jobs SET status=?,generation=generation+1,attempts=attempts-1,
+        ready=?,reason='Context changed' WHERE id=?`,
+        )
+        .run(failed ? 'failed' : 'queued', Date.now() + (delay ?? 0), row.id!);
+    }
   }
 
   // Compare against originals (including revised ones) to flag ambiguous imports.
@@ -110,11 +145,7 @@ export class Memory {
         db.prepare(
           `UPDATE jobs SET status='cancelled' WHERE source=? AND status IN ('queued','running')`,
         ).run(old.id!);
-        // A worker awaiting model output may have read this revision even
-        // when its triggering tag or consolidation belongs to another message.
-        // A changed source invalidates the old claim, not the retry budget.
-        db.exec(`UPDATE jobs SET status='queued',generation=generation+1,attempts=attempts-1,
-          reason='Context changed' WHERE status='running' AND kind IN ('reply','consolidate')`);
+        this.#invalidateReaders(String(old.event_id));
       }
       db.prepare('UPDATE events SET head=1 WHERE id=?').run(source);
       if (kind === 'delete') {

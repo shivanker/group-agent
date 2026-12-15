@@ -5,6 +5,7 @@ import type { Gateway } from '../shared/gateway.ts';
 import { searchTerms } from '../shared/search.ts';
 import { clip, Evidence, parseObject, visibleText } from './evidence.ts';
 import type { Job, Memory, Passage } from './memory/index.ts';
+import { contextRetryMs } from './memory/store.ts';
 
 const action = z.discriminatedUnion('action', [
   z.strictObject({
@@ -87,9 +88,11 @@ export async function answer(
   const event = job.event;
   if (!isDirectTag(event) || !event.replyHandle || !memory.current(job))
     throw new Error('Ineligible question');
+  if (job.generation > contextRetryMs.length)
+    return 'The conversation changed while I was answering. Please ask again.';
   const saved = remember(memory, job);
   if (saved) return saved;
-  const evidence = new Evidence(memory, true);
+  const evidence = new Evidence(memory, job, true);
   const current = memory.get(event.messageId)!;
   const quoted = event.quotedId ? memory.get(event.quotedId) : undefined;
   const relevant = [current, ...(quoted ? [quoted] : [])];

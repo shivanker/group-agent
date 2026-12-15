@@ -45,6 +45,7 @@ test('a signed link with ambiguous punctuation stays out of embeddings, prompts 
 });
 
 test('an edit invalidates an in-flight reply and only its replacement can be sent', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const memory = memoryFor(t);
   const { adapter, replies } = collector();
   memory.ingest(message(1, 'Friday?'));
@@ -70,10 +71,113 @@ test('an edit invalidates an in-flight reply and only its replacement can be sen
   };
   await runNext(options, 'reply');
   assert.equal(replies.length, 0);
+  t.mock.timers.tick(1000);
   await runNext(options, 'reply');
   assert.equal(replies.length, 1);
   assert.match(replies[0]!, /Monday/);
   assert.equal(await runNext(options), false);
+});
+
+test('only consulted sources can interrupt a reply, including evidence found by a later search', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const memory = memoryFor(t);
+  const { adapter, replies } = collector();
+  memory.ingest(message(1, 'old unrelated message'));
+  memory.ingest(message(2, 'more old messages'));
+  memory.ingest(message(3, 'release Friday'));
+  for (let i = 4; i <= 18; i++) memory.ingest(message(i, 'chat'));
+  memory.ingest(question(19, 'Release?'));
+  let calls = 0;
+  const gate = fakeGate({
+    complete: async ({ prompt }) => {
+      calls++;
+      if (calls === 1) {
+        assert.doesNotMatch(prompt, /unrelated|Friday/);
+        memory.ingest(message(21, 'correction', { kind: 'edit', messageId: 'message-1' }));
+        return '{"action":"search_group","query":"Friday"}';
+      }
+      if (calls === 2) {
+        assert.match(prompt, /Friday/);
+        memory.ingest(message(22, 'Monday', { kind: 'edit', messageId: 'message-3' }));
+        return '{"action":"answer","text":"Friday"}';
+      }
+      return '{"action":"answer","text":"Monday"}';
+    },
+  });
+  const options = { memory, features, adapter, gate: () => gate };
+  await runNext(options, 'reply');
+  assert.equal(calls, 2);
+  assert.deepEqual(replies, []);
+  t.mock.timers.tick(1000);
+  await runNext(options, 'reply');
+  assert.deepEqual(replies, ['Monday']);
+});
+
+test('repeated edits allow two delayed restarts then one fixed reply without another model call', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const memory = memoryFor(t);
+  const { adapter, replies } = collector();
+  memory.ingest(message(1, 'Friday'));
+  memory.ingest(question(2, 'Release?'));
+  let calls = 0;
+  const gate = fakeGate({
+    complete: async () => {
+      memory.ingest(message(3 + calls++, 'changed', { kind: 'edit', messageId: 'message-1' }));
+      return '{"action":"answer","text":"stale"}';
+    },
+  });
+  const options = { memory, features, adapter, gate: () => gate };
+  for (const wait of [1000, 4000]) {
+    assert.ok(await runNext(options));
+    t.mock.timers.tick(wait - 1);
+    assert.equal(await runNext(options), false);
+    t.mock.timers.tick(1);
+  }
+  assert.ok(await runNext(options));
+  assert.deepEqual(replies, []);
+  assert.ok(await runNext(options));
+  assert.equal(calls, 3);
+  assert.equal(replies.length, 1);
+  assert.match(replies[0]!, /changed.*ask again/i);
+  assert.equal(await runNext(options), false);
+});
+
+test('a notebook job stops after repeated changes to its evidence', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const memory = memoryFor(t);
+  const { adapter } = collector();
+  for (let i = 1; i <= 21; i++) memory.ingest(message(i, 'chat'));
+  let calls = 0;
+  const gate = fakeGate({
+    complete: async () => {
+      calls++;
+      memory.ingest(
+        message(21 + calls, 'changed', { kind: 'edit', messageId: 'message-' + calls }),
+      );
+      return '{"notes":[]}';
+    },
+  });
+  const options = { memory, features, adapter, gate: () => gate };
+  for (let i = 0; i < 10; i++) {
+    await runNext(options);
+    t.mock.timers.tick(60_000);
+  }
+  assert.equal(calls, 3);
+  assert.deepEqual(memory.notes(), []);
+});
+
+test('editing a later message leaves a running notebook batch intact', async (t) => {
+  const memory = memoryFor(t);
+  const { adapter } = collector();
+  for (let i = 1; i <= 21; i++) memory.ingest(message(i, 'chat'));
+  const gate = fakeGate({
+    complete: async () => {
+      memory.ingest(message(22, 'changed', { kind: 'edit', messageId: 'message-21' }));
+      return '{"notes":[]}';
+    },
+  });
+  await runNext({ memory, features, adapter, gate: () => gate });
+  assert.equal(memory.claim(), undefined);
 });
 
 test('a slow page runs beside replies, is summarized separately, and becomes searchable', async (t) => {

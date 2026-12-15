@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { maskLinks, citationSnippet } from '../shared/links.ts';
-import type { Memory, Note, Passage } from './memory/index.ts';
+import type { Job, Memory, Note, Passage } from './memory/index.ts';
 
 export function clip(text: string, limit: number) {
   return text.length <= limit ? text : text.slice(0, limit - 1) + '…';
@@ -36,12 +36,14 @@ function excerpt(text: string, limit: number, hit: number) {
 // it contains chat identifiers, transport capabilities and mention metadata.
 export class Evidence {
   readonly #memory: Memory;
+  readonly #job: Job;
   readonly #refs = new Map<string, string>();
   readonly #items = new Map<string, Passage>();
   readonly #urls: string[] = [];
   readonly #includeLinks: boolean;
-  constructor(memory: Memory, includeLinks = false) {
+  constructor(memory: Memory, job: Job, includeLinks = false) {
     this.#memory = memory;
+    this.#job = job;
     this.#includeLinks = includeLinks;
   }
   link(url: string) {
@@ -64,6 +66,7 @@ export class Evidence {
   }
   #reference(item: Passage) {
     const { event } = item;
+    if (!this.#refs.has(event.messageId)) this.#memory.observe(this.#job, event);
     const ref = this.#refs.get(event.messageId) ?? 'm' + (this.#refs.size + 1);
     this.#refs.set(event.messageId, ref);
     this.#items.set(ref, item);

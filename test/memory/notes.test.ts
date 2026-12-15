@@ -54,6 +54,7 @@ test('all citations must exist and editing any source removes dependent claims i
   assert.doesNotMatch(page(), /Friday/);
   const consolidation = db.claim()!;
   assert.equal(consolidation.kind, 'consolidate');
+  db.observe(consolidation, db.get('m2')!.event);
   db.ingest(event(4, { messageId: 'm2', kind: 'delete' }));
   assert.ok(!db.current(consolidation));
   assert.doesNotMatch(page(), /Monday/);

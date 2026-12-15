@@ -15,6 +15,7 @@ export function transaction<T>(db: DatabaseSync, operation: () => T): T {
 }
 
 export const maxAttempts = 3;
+export const contextRetryMs = [1000, 4000] as const;
 
 export type Options = {
   dataDir: string;
@@ -113,6 +114,19 @@ export function openStore({
         CREATE INDEX IF NOT EXISTS source_jobs ON jobs(source);
         CREATE INDEX IF NOT EXISTS queue ON jobs(priority,id) WHERE status='queued';
         CREATE INDEX IF NOT EXISTS running ON jobs(kind) WHERE status='running';
+
+        -- Evidence is specific to one in-flight model context. On restart
+        -- the entire context is rebuilt, so these rows need no durability.
+        CREATE TEMP TABLE observed (
+          job INTEGER NOT NULL,
+          revision TEXT NOT NULL,
+          PRIMARY KEY(job,revision)
+        ) STRICT;
+        CREATE TEMP TRIGGER forget_observed AFTER UPDATE OF status ON main.jobs
+        WHEN OLD.status='running' AND NEW.status!='running'
+        BEGIN
+          DELETE FROM observed WHERE job=OLD.id;
+        END;
 
         -- A crash may happen between persisting a complete result and finish().
         UPDATE jobs SET status='done',reason=NULL WHERE status='running' AND

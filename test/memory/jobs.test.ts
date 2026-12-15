@@ -123,15 +123,18 @@ test('delayed bounded retries block only their own embedding, with durable item 
 });
 
 test('edits cancel stale work and preserve revisions, deletion wins even before arrival', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const { db, open, close, options } = fixture(t);
   db.ingest(event(1, { attachments: [pdf], text: 'before' }));
   const first = db.claim()!;
   db.ingest(event(2, tag));
   const reply = db.claim()!;
+  db.observe(reply, first.event);
   db.ingest(event(5, { kind: 'edit', messageId: 'm1', text: 'after', attachments: [pdf] }));
   assert.ok(!db.current(first) && !db.current(reply));
   db.enrich(first, 'old', 'ocr');
   db.finish(first);
+  t.mock.timers.tick(1000);
   const renewed = db.claim()!;
   assert.equal(renewed.attempts, 1);
   assert.equal(renewed.generation, reply.generation + 1);
@@ -290,19 +293,33 @@ test('waiting for own and quoted evidence leaves other tags runnable until the d
   assert.equal(resumed.get('m2')?.pending, 1);
 });
 
-test('changes to context do not exhaust attempts or restore a stale claim', (t) => {
-  const { db } = fixture(t);
+test('context backoff survives restart without exhausting processing attempts or restoring a stale claim', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const store = fixture(t);
+  let db = store.db;
   db.ingest(event(1));
   db.ingest(event(2, tag));
   let job = db.claim('reply')!;
-  for (let edit = 3; edit < 9; edit++) {
+  for (const [i, wait] of [1000, 4000].entries()) {
     const stale = job;
+    const edit = i + 3;
+    db.observe(job, db.get('m1')!.event);
     db.ingest(event(edit, { kind: 'edit', messageId: 'm1', text: 'revision ' + edit }));
+    db = store.open();
+    t.mock.timers.tick(wait - 1);
+    assert.equal(db.claim('reply'), undefined);
+    t.mock.timers.tick(1);
     job = db.claim('reply')!;
     assert.equal(job.attempts, 1);
+    assert.equal(job.generation, i + 1);
     db.finish(stale);
     assert.ok(!db.current(stale) && db.current(job));
+    db.observe(stale, db.get('m1')!.event);
+    db.ingest(event(edit + 10, { kind: 'edit', messageId: 'm1', timestamp: edit * 1000 + 1 }));
+    assert.ok(db.current(job));
   }
-  db.finish(job);
+  db.fail(job, 'temporary', true);
   assert.equal(db.claim(), undefined);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(db.claim('reply'), { ...job, attempts: 2 });
 });
