@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { isDirectTag } from '../shared/event.ts';
-import { replyUrls } from '../shared/links.ts';
+import { citationSnippet, replyUrls } from '../shared/links.ts';
 import type { Gateway } from '../shared/gateway.ts';
 import { searchTerms } from '../shared/search.ts';
 import { clip, Evidence, parseObject, visibleText } from './evidence.ts';
@@ -111,6 +111,7 @@ export async function answer(
   };
   const history: unknown[] = [];
   let searched = false;
+  let retriedLinks = false;
   for (let turn = 0; turn < 5; turn++) {
     if (!memory.current(job)) throw new Error('Question changed');
     const result = await gate.complete({
@@ -135,14 +136,35 @@ export async function answer(
         continue;
       }
       const citations = evidence.citations(choice.sources);
+      const warning = caveat([...relevant, ...cited]);
+      const format = (text: string) =>
+        [text, warning, citations.join('\n')].filter(Boolean).join('\n\n');
       try {
-        const text = evidence.resolveLinks(
-          choice.text.replace(/\bmember-[a-f0-9]{10}\b/gi, 'a group member'),
-        );
-        const reply = [text, caveat([...relevant, ...cited]), citations.join('\n')]
-          .filter(Boolean)
-          .join('\n\n');
+        const draft = choice.text.replace(/\bmember-[a-f0-9]{10}\b/gi, 'a group member');
+        const reply = format(evidence.resolveLinks(draft));
         if (reply.length <= 8000 && replyUrls(reply)) return reply;
+        // Dotted filenames and version numbers can look like links in chat.
+        // Give the model one chance to reword them. Keep other useful text
+        // if it repeats the problem, without granting any new URLs.
+        const redacted = citationSnippet(draft);
+        if (redacted.includes('[link]')) {
+          if (retriedLinks || turn === 4) {
+            const safe = format(evidence.resolveLinks(redacted));
+            if (
+              /\p{L}/u.test(redacted.replaceAll('[link]', '')) &&
+              safe.length <= 8000 &&
+              replyUrls(safe)
+            )
+              return safe;
+          }
+          retriedLinks = true;
+          history.push({
+            error:
+              'Rewrite the [link] spans in words, including filenames and versions. For example, use “README dot md”. Omit email addresses. Keep supplied [u1] references intact.',
+            preview: clip(visibleText(redacted), 500),
+          });
+          continue;
+        }
       } catch {
         // Unknown references never escape as model-authored links.
       }

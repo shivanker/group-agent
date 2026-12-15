@@ -241,3 +241,31 @@ test('a cited source reports its missing attachment even when it was not quoted'
   });
   assert.match(await answer(memory, memory.claim()!, gate, features), /could not be processed/);
 });
+
+test('a repeated bare filename or address is removed without losing the rest of an answer', async (t) => {
+  const memory = memoryFor(t, { pages: false });
+  const url = 'https://example.org/schedule?token=CANARY';
+  memory.ingest(message(1, 'Schedule ' + url));
+  memory.ingest(question(2, 'Which day?'));
+  let calls = 0;
+  const gate = fakeGate({
+    complete: async ({ prompt }) => {
+      assert.doesNotMatch(prompt, /CANARY|person@example.org/);
+      if (calls++) {
+        const [hint] = JSON.parse(prompt).history;
+        assert.match(hint.error, /README dot md/);
+        assert.match(hint.preview, /\[link\]/);
+      }
+      return JSON.stringify({
+        action: 'answer',
+        text: 'Monday according to README.md and [u1]. Contact person@example.org.',
+        sources: ['m2'],
+      });
+    },
+  });
+  const reply = await answer(memory, memory.claim()!, gate, features);
+  assert.equal(calls, 2);
+  assert.ok(reply.includes('Monday according to [link] and ' + url));
+  assert.doesNotMatch(reply, /README\.md|person@example/);
+  assert.match(reply, /Schedule \[link\]/);
+});
