@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
-import { BadRequest, parseFilters, parsePage, MAX_TEXT } from './query.ts';
+import { BadRequest, parseFilters, parsePage, parseWatch, MAX_TEXT } from './query.ts';
 import { AuditStore, Unavailable } from './store.ts';
 
 const CSP = [
@@ -40,6 +40,7 @@ function loadAssets(): Map<string, Asset> {
   return new Map([
     ['/', asset('index.html', 'text/html; charset=utf-8')],
     ['/app.js', asset('app.js', 'text/javascript; charset=utf-8')],
+    ['/live.js', asset('live.js', 'text/javascript; charset=utf-8')],
     ['/app.css', asset('app.css', 'text/css; charset=utf-8')],
     ['/favicon.svg', asset('favicon.svg', 'image/svg+xml')],
   ]);
@@ -168,6 +169,15 @@ export function createViewer(dbPath: string, bridgePeer?: string): http.Server {
     const params = url.searchParams;
     if (path === '/api/records') {
       return json(res, 200, store.list(parseFilters(params), parsePage(params)));
+    }
+    if (path === '/api/updates') {
+      const page = parsePage(params);
+      if (page.before !== null) throw new BadRequest('updates take after, not before');
+      return json(
+        res,
+        200,
+        store.updates(parseFilters(params), page.after ?? 0, page.limit, parseWatch(params)),
+      );
     }
     if (path === '/api/summary') return json(res, 200, store.summary(parseFilters(params)));
     if (path === '/api/meta') return json(res, 200, store.meta());

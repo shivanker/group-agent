@@ -8,6 +8,14 @@ export const MAX_LIMIT = 200;
 export const MAX_TEXT = 200;
 export const MAX_TERMS = 8;
 export const MAX_PROVIDERS = 16;
+/** Most record IDs a live poll may ask about at once. */
+export const MAX_WATCH = 50;
+
+/**
+ * Reasons the gate writes while a request is still open (see `src/gate/audit.ts`). It rewrites the
+ * row in place when the request ends, so these are the only records whose fields change.
+ */
+export const UNFINISHED_REASONS = ['connecting', 'connected'] as const;
 
 export type Component = AuditRecord['component'];
 export type Decision = AuditRecord['decision'];
@@ -136,6 +144,24 @@ export function parsePage(params: URLSearchParams): Page {
   const limit = integer(params, 'limit') ?? DEFAULT_LIMIT;
   if (limit < 1 || limit > MAX_LIMIT) throw new BadRequest(`limit must be 1-${MAX_LIMIT}`);
   return { before, after, limit };
+}
+
+/** Parses `watch=1,2,3`: the unfinished records a live client already shows and wants re-read. */
+export function parseWatch(params: URLSearchParams): number[] {
+  const values = params.getAll('watch');
+  if (values.length > 1) throw new BadRequest('watch may be given once');
+  const value = values[0]?.trim();
+  if (!value) return [];
+  const parts = value.split(',');
+  if (parts.length > MAX_WATCH) throw new BadRequest(`watch may list at most ${MAX_WATCH} IDs`);
+  return [
+    ...new Set(
+      parts.map((part) => {
+        if (!INTEGER.test(part)) throw new BadRequest('watch must list non-negative integers');
+        return Number(part);
+      }),
+    ),
+  ];
 }
 
 /** Escapes LIKE wildcards so user text only ever matches literally. */

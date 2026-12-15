@@ -209,7 +209,7 @@ test('serves the page and assets with a strict, self-only policy', async () => {
   assert.equal(page.headers['referrer-policy'], 'no-referrer');
   assert.equal(page.headers['access-control-allow-origin'], undefined);
 
-  for (const path of ['/app.js', '/app.css', '/favicon.svg']) {
+  for (const path of ['/app.js', '/live.js', '/app.css', '/favicon.svg']) {
     const reply = await request(path);
     assert.equal(reply.status, 200, path);
     // No remote assets, inline handlers or HTML-string sinks.
@@ -217,7 +217,9 @@ test('serves the page and assets with a strict, self-only policy', async () => {
   }
   assert.doesNotMatch(page.body, /https?:\/\/(?!www\.w3\.org)/);
   assert.doesNotMatch(page.body, /\son[a-z]+=|<script(?![^>]*\ssrc=)|\sstyle=/i);
-  const js = (await request('/app.js')).body;
+  const live = await request('/live.js');
+  assert.match(String(live.headers['content-type']), /^text\/javascript/);
+  const js = (await request('/app.js')).body + live.body;
   assert.doesNotMatch(js, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/);
 
   const head = await request('/', { method: 'HEAD' });
@@ -432,6 +434,7 @@ test('never changes the database file', async () => {
   await request('/api/records/1');
   await request('/api/summary');
   await request('/api/meta');
+  await request('/api/updates?after=1&watch=1,2,99&decision=failed');
   await request('/api/records', { method: 'POST' });
   await request("/api/records?q=');DROP+TABLE+audit;--");
   assert.equal(hash(), before);

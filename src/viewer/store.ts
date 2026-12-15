@@ -4,6 +4,7 @@ import type { AuditRecord } from '../shared/audit.ts';
 import {
   COLUMNS,
   SELECT_COLUMNS,
+  UNFINISHED_REASONS,
   buildWhere,
   type Filters,
   type Page,
@@ -17,6 +18,8 @@ export const SUMMARY_WINDOW = 10_000;
 /** Recent rows sampled to suggest providers and destinations. */
 export const FACET_WINDOW = 5_000;
 export const FACET_LIMIT = 100;
+/** Most unfinished records a live poll reports, newest first, from the newest SUMMARY_WINDOW. */
+export const PENDING_LIMIT = 100;
 
 export class Unavailable extends Error {}
 
@@ -27,6 +30,19 @@ export type Summary = {
   capped: boolean;
 };
 
+/** A record's current state and whether it passes the poll's filters. */
+export type Current = { record: AuditRecord; matches: boolean };
+
+export type Updates = {
+  /** Matching records newer than `after`, as `list` returns them. */
+  records: AuditRecord[];
+  hasMore: boolean;
+  /** Watched records plus recent unfinished ones, newest first, whether or not they match. */
+  current: Current[];
+  /** Watched IDs that are no longer in the table. */
+  gone: number[];
+};
+
 export type Meta = {
   providers: string[];
   destinations: string[];
@@ -34,6 +50,8 @@ export type Meta = {
 };
 
 const READ_ONLY_ACTIONS = new Set([
+  // BEGIN and COMMIT only pin one snapshot for a multi-query read; query_only still refuses writes.
+  constants.SQLITE_TRANSACTION,
   constants.SQLITE_SELECT,
   constants.SQLITE_READ,
   constants.SQLITE_FUNCTION,
@@ -138,6 +156,67 @@ export class AuditStore {
         records: rows.slice(0, page.limit).map(toRecord),
         hasMore: rows.length > page.limit,
       };
+    });
+  }
+
+  /**
+   * One live poll, read from a single snapshot so new and changed records agree. The gate updates
+   * a row in place until it finishes, so a client sends the unfinished IDs it shows (`watch`) and
+   * gets their current state, plus recent unfinished rows that may start to match its filters.
+   */
+  updates(filters: Filters, after: number, limit: number, watch: number[]): Updates {
+    return this.#run((db) => {
+      db.exec('BEGIN');
+      try {
+        const where = buildWhere(filters, { before: null, after });
+        const fresh = this.#all(
+          db,
+          `SELECT ${SELECT_COLUMNS} FROM audit ${where.sql} ORDER BY "id" DESC LIMIT ?`,
+          [...where.params, limit + 1],
+        );
+        const pending = this.#all(
+          db,
+          `SELECT ${SELECT_COLUMNS} FROM (
+             SELECT * FROM audit ORDER BY "id" DESC LIMIT ?
+           ) WHERE "reason" IN (${UNFINISHED_REASONS.map(() => '?').join(', ')})
+           ORDER BY "id" DESC LIMIT ?`,
+          [SUMMARY_WINDOW, ...UNFINISHED_REASONS, PENDING_LIMIT],
+        );
+        const watched = watch.length
+          ? this.#all(
+              db,
+              `SELECT ${SELECT_COLUMNS} FROM audit WHERE "id" IN (${watch.map(() => '?').join(', ')})`,
+              watch,
+            )
+          : [];
+        const byId = new Map<number, AuditRecord>();
+        for (const row of [...pending, ...watched]) {
+          const record = toRecord(row);
+          byId.set(record.id, record);
+        }
+        const ids = [...byId.keys()];
+        const all = buildWhere(filters);
+        const matching = new Set(
+          ids.length
+            ? this.#all(
+                db,
+                `SELECT "id" FROM audit ${all.sql ? `${all.sql} AND` : 'WHERE'}
+                 "id" IN (${ids.map(() => '?').join(', ')})`,
+                [...all.params, ...ids],
+              ).map((row) => Number(row.id))
+            : [],
+        );
+        return {
+          records: fresh.slice(0, limit).map(toRecord),
+          hasMore: fresh.length > limit,
+          current: [...byId.values()]
+            .sort((a, b) => b.id - a.id)
+            .map((record) => ({ record, matches: matching.has(record.id) })),
+          gone: watch.filter((id) => !byId.has(id)),
+        };
+      } finally {
+        db.exec('COMMIT');
+      }
     });
   }
 
