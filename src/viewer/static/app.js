@@ -1,6 +1,8 @@
 // Audit viewer client. Builds every node with DOM APIs and textContent: the page's CSP enforces
 // Trusted Types with no policies, so any HTML-string sink would throw.
 
+import { Pending, reconcile, sameState } from './live.js';
+
 const RANGES = {
   '15m': 15 * 60e3,
   '1h': 60 * 60e3,
@@ -120,6 +122,8 @@ let meta = null;
 let lastStatus = null;
 let scrim = null;
 let returnFocus = null;
+/** Unfinished records the gate may still rewrite; polls re-read them. */
+const pending = new Pending();
 
 // ---------------------------------------------------------------------------------------------
 // Helpers
@@ -475,9 +479,15 @@ function rowNode(r) {
   return li;
 }
 
+function focusedRow() {
+  const row = document.activeElement?.closest?.('.row[data-id]');
+  return row && ui.timeline.contains(row) ? row : null;
+}
+
 function updateRovingFocus() {
   const rows = ui.timeline.querySelectorAll('.row');
-  let target = selectedId !== null ? rowsById.get(selectedId)?.firstElementChild : null;
+  let target = focusedRow();
+  if (!target && selectedId !== null) target = rowsById.get(selectedId)?.firstElementChild;
   if (!target || !target.isConnected) target = rows[0] ?? null;
   for (const row of rows) row.setAttribute('tabindex', row === target ? '0' : '-1');
 }
@@ -673,6 +683,7 @@ async function reload({ quiet = false } = {}) {
     if (gen !== generation) return;
     records = list.records;
     hasMore = list.hasMore;
+    pending.note(records);
     renderTimeline();
     setConnection(true);
     void loadSummary(gen);
@@ -704,6 +715,7 @@ async function loadOlder() {
     const page = await getJson('/api/records', params);
     if (gen !== generation) return;
     const fresh = page.records.filter((r) => !rowsById.has(r.id));
+    pending.note(fresh);
     records.push(...fresh);
     hasMore = page.hasMore;
     ui.timeline.append(...fresh.map(rowNode));
@@ -739,6 +751,75 @@ function pruneToWindow() {
   return removed;
 }
 
+/** Inserts newly matching rows at their place by ID, leaving existing nodes where they are. */
+function insertRows(added) {
+  const ids = new Set(added.map((r) => r.id));
+  let next = null;
+  for (let i = records.length - 1; i >= 0; i -= 1) {
+    const r = records[i];
+    if (!ids.has(r.id)) {
+      next = rowsById.get(r.id) ?? next;
+      continue;
+    }
+    const li = rowNode(r);
+    li.classList.add('fresh');
+    ui.timeline.insertBefore(li, next);
+    next = li;
+  }
+}
+
+function dropRow(id) {
+  rowsById.get(id)?.remove();
+  rowsById.delete(id);
+}
+
+/** Applies one `/api/updates` reply, keeping keyboard focus on the same row or its neighbour. */
+function applyUpdate(update, gen) {
+  const focusId = Number(focusedRow()?.dataset.id) || null;
+  const { added, changed, removed, events, ...rest } = reconcile(records, hasMore, update, pending);
+  records = rest.records;
+  for (const id of removed) dropRow(id);
+  for (const r of changed) {
+    const old = rowsById.get(r.id);
+    const li = rowNode(r);
+    li.classList.add('fresh');
+    old?.replaceWith(li);
+  }
+  if (added.length) insertRows(added);
+  const pruned = pruneToWindow();
+  while (records.length > MAX_ROWS) {
+    dropRow(records.pop().id);
+    hasMore = true;
+  }
+  if (focusId !== null && !focusedRow()) {
+    const target = rowsById.get(focusId) ?? rowsById.get(records.find((r) => r.id < focusId)?.id);
+    (target ?? rowsById.get(records.at(-1)?.id))?.firstElementChild?.focus({ preventScroll: true });
+  }
+
+  if (added.length || changed.length || removed.length || pruned) {
+    ui.loadMore.hidden = !hasMore;
+    ui.columns.hidden = records.length === 0;
+    updateRovingFocus();
+    renderEmptyState();
+  }
+  const news = [
+    added.length ? plural(added.length, 'new request') : null,
+    removed.length
+      ? `${plural(removed.length, 'request')} no longer ${removed.length === 1 ? 'matches' : 'match'}`
+      : null,
+  ].filter(Boolean);
+  if (news.length) announce(news.join(', '));
+  if (events.length || removed.length || pruned) void loadSummary(gen);
+  if (
+    detailRecord &&
+    (update.gone.includes(detailRecord.id) ||
+      events.some((r) => r.id === detailRecord.id || r.trace === detailRecord.trace))
+  )
+    void loadRelated(detailRecord, { quiet: true });
+  if (filters.trace && events.some((r) => r.trace === filters.trace))
+    void loadTraceBanner(gen, { quiet: true });
+}
+
 async function poll() {
   if (!live || polling) return;
   if (document.hidden) return schedulePoll();
@@ -748,8 +829,10 @@ async function poll() {
   const params = filterParams();
   params.set('after', String(records[0]?.id ?? 0));
   params.set('limit', String(POLL_LIMIT));
+  const watch = pending.take();
+  if (watch.length) params.set('watch', watch.join(','));
   try {
-    const update = await getJson('/api/records', params);
+    const update = await getJson('/api/updates', params);
     if (gen !== generation) return;
     setConnection(true);
     if (update.hasMore) {
@@ -757,34 +840,7 @@ async function poll() {
       polling = false;
       return reload({ quiet: true });
     }
-    const fresh = update.records.filter((r) => !rowsById.has(r.id));
-    const pruned = pruneToWindow();
-    if (fresh.length) {
-      records.unshift(...fresh);
-      const nodes = fresh.map((r) => {
-        const li = rowNode(r);
-        li.classList.add('fresh');
-        return li;
-      });
-      ui.timeline.prepend(...nodes);
-      while (records.length > MAX_ROWS) {
-        const dropped = records.pop();
-        rowsById.get(dropped.id)?.remove();
-        rowsById.delete(dropped.id);
-        hasMore = true;
-      }
-      ui.loadMore.hidden = !hasMore;
-      announce(`${plural(fresh.length, 'new request')}`);
-      if (detailRecord && fresh.some((r) => r.trace === detailRecord.trace))
-        void loadRelated(detailRecord);
-      if (filters.trace) void loadTraceBanner(gen);
-    }
-    if (fresh.length || pruned) {
-      ui.columns.hidden = records.length === 0;
-      updateRovingFocus();
-      renderEmptyState();
-      void loadSummary(gen);
-    }
+    applyUpdate(update, gen);
     refreshAgo();
   } catch (error) {
     if (gen !== generation) return;
@@ -844,10 +900,10 @@ function ensureProviderOption(value) {
 // ---------------------------------------------------------------------------------------------
 // Trace banner and detail panel
 
-async function loadTraceBanner(gen) {
+async function loadTraceBanner(gen, { quiet = false } = {}) {
   const trace = filters.trace;
   ui.traceTitle.textContent = trace;
-  ui.traceStats.textContent = 'Loading trace…';
+  if (!quiet) ui.traceStats.textContent = 'Loading trace…';
   try {
     const result = await getJson(`/api/traces/${encodeURIComponent(trace)}`);
     if (gen !== generation || trace !== filters.trace) return;
@@ -874,7 +930,8 @@ async function loadTraceBanner(gen) {
       .filter(Boolean)
       .join(' · ');
   } catch (error) {
-    if (gen === generation) ui.traceStats.textContent = `Couldn’t load trace: ${error.message}`;
+    if (gen === generation && !quiet)
+      ui.traceStats.textContent = `Couldn’t load trace: ${error.message}`;
   }
 }
 
@@ -920,15 +977,25 @@ function renderDetail(r) {
     filters.trace === r.trace ? 'Timeline shows this trace' : 'Filter timeline to trace';
 }
 
-async function loadRelated(r) {
-  ui.related.replaceChildren(h('p', { class: 'related-note', text: 'Loading related attempts…' }));
+/** Loads the detail record and its trace. A quiet refresh keeps the current view until it lands. */
+async function loadRelated(r, { quiet = false } = {}) {
+  if (!quiet)
+    ui.related.replaceChildren(
+      h('p', { class: 'related-note', text: 'Loading related attempts…' }),
+    );
   try {
     const result = await getJson(`/api/records/${r.id}`);
     if (detailRecord?.id !== r.id) return;
-    renderDetail(result.record);
+    pending.note([result.record, ...result.related.records]);
+    // Re-rendering unchanged fields would drop a text selection in the panel.
+    if (!quiet || !sameState(detailRecord, result.record)) renderDetail(result.record);
+    const step = ui.related.contains(document.activeElement)
+      ? document.activeElement.closest('.step[data-id]')?.dataset.id
+      : undefined;
     renderRelated(result.record, result.related);
+    if (step) ui.related.querySelector(`.step[data-id="${step}"]`)?.focus({ preventScroll: true });
   } catch (error) {
-    if (detailRecord?.id !== r.id) return;
+    if (detailRecord?.id !== r.id || (quiet && error.status !== 404)) return;
     const text =
       error.status === 404
         ? 'This request is no longer in the audit log.'
