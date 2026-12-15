@@ -140,6 +140,7 @@ export function normalize(
   const forwarded = !!(
     ctx?.isForwarded ||
     ctx?.forwardingScore ||
+    ctx?.forwardOrigin ||
     ctx?.forwardedNewsletterMessageInfo ||
     ctx?.businessMessageForwardInfo ||
     ctx?.forwardedAiBotMessageInfo

@@ -74,6 +74,7 @@ test('only structured direct tags on live incoming content qualify', () => {
     tag({ mentionedJid: [], quotedMessage: tag().message }),
     tag({ isForwarded: true }),
     tag({ forwardingScore: 1 }),
+    tag({ forwardOrigin: proto.ContextInfo.ForwardOrigin.CHAT }),
     { ...tag(), key: { ...key, fromMe: true } },
     { ...tag(), key: { ...key, participantAlt: me.id } },
     { ...tag(), key: { ...key, participant: me.lid } },
