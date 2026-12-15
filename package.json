@@ -11,6 +11,11 @@
     "packages/*"
   ],
   "scripts": {
+    "demo": "node scripts/demo.ts",
+    "demo:stop": "node scripts/demo.ts stop",
+    "verify:compose": "node scripts/demo.ts verify",
+    "setup:live": "node scripts/setup.ts live",
+    "benchmark": "node scripts/benchmark.ts",
     "test": "node --test --test-concurrency=2 'test/**/*.test.ts' 'packages/*/test/**/*.test.ts'",
     "typecheck": "tsc --noEmit",
     "format": "prettier --write .",
