@@ -10,6 +10,7 @@ import {
   type SignalDataTypeMap,
   type SignalKeyStore,
 } from 'baileys';
+import { InvalidCapability } from '../../../src/shared/adapter.ts';
 import { eventSchema, type ChatEvent } from '../../../src/shared/event.ts';
 import { user, type Incoming, type MediaRef } from './normalize.ts';
 
@@ -262,6 +263,14 @@ export function messages(db: DatabaseSync, groupId: string) {
         .all()
         .map((r) => String(r.id));
     },
+    checkReply(handle: string, now: number) {
+      const row = db
+        .prepare(
+          "SELECT 1 FROM current WHERE reply=? AND kind='message' AND timestamp BETWEEN ? AND ?",
+        )
+        .get(digest(handle), now - replyWindowMs, now + 60_000);
+      if (!row) throw new InvalidCapability('Invalid or consumed reply handle');
+    },
     consume(handle: string, now = Date.now()) {
       // A committed claim precedes any send, including the first network await.
       const row = db
@@ -269,12 +278,12 @@ export function messages(db: DatabaseSync, groupId: string) {
           "UPDATE current SET reply=NULL WHERE reply=? AND kind='message' AND timestamp BETWEEN ? AND ? RETURNING id,participant",
         )
         .get(digest(handle), now - replyWindowMs, now + 60_000);
-      if (!row) throw new Error('Invalid or consumed reply handle');
+      if (!row) throw new InvalidCapability('Invalid or consumed reply handle');
       return { id: String(row.id), participant: String(row.participant) };
     },
     media(handle: string): MediaRef {
       const row = db.prepare('SELECT reference FROM current WHERE media=?').get(digest(handle));
-      if (!row) throw new Error('Invalid media handle');
+      if (!row) throw new InvalidCapability('Invalid media handle');
       return JSON.parse(String(row.reference));
     },
   };

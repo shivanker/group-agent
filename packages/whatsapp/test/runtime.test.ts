@@ -217,6 +217,8 @@ test('a reply is bound to its original key and consumed before a concurrent or a
   ev.emit('messages.upsert', { type: 'notify', messages: [frame] });
   const handle = events[0]!.replyHandle!;
   const text = 'See https://example.org';
+  await api.prepareReply(handle);
+  await api.prepareReply(handle);
   await assert.rejects(api.reply(groupId, text));
   await assert.rejects(api.reply(handle, ''));
   const attempted = assert.rejects(api.reply(handle, text), {
@@ -224,6 +226,7 @@ test('a reply is bound to its original key and consumed before a concurrent or a
   });
   await assert.rejects(api.reply(handle, text), /consumed/);
   await attempted;
+  await assert.rejects(api.prepareReply(handle), /consumed/);
   await api.close();
   await assert.rejects(start().api.reply(handle, text), /consumed/);
   assert.deepEqual(sent, [

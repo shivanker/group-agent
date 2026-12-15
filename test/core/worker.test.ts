@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { runNext, type Adapter } from '../../src/core/worker.ts';
 import { fakeGate, features, memoryFor, message, question } from './fixtures.ts';
 import { consolidate } from '../../src/core/consolidate.ts';
+import { RpcError } from '../../src/shared/rpc.ts';
 
 function collector() {
   const replies: string[] = [];
@@ -141,4 +142,69 @@ test('the notebook rejects invented sources and instructions, then supersedes a 
       ['superseded', 'Friday', ['message-1']],
     ],
   );
+});
+
+test('the worker waits for reconnect, avoids wasted model work and never retries an uncertain send', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.mock.method(console, 'warn', () => {});
+  const memory = memoryFor(t);
+  let calls = 0,
+    sends = 0;
+  let status = 503;
+  const options = {
+    memory,
+    features,
+    adapter: {
+      ...collector().adapter,
+      prepareReply: async () => {
+        if (status) throw new RpcError(status);
+      },
+      reply: async () => {
+        sends++;
+        throw new RpcError(409);
+      },
+    },
+    gate: () =>
+      fakeGate({
+        complete: async () => {
+          calls++;
+          return '{"action":"answer","text":"ok"}';
+        },
+      }),
+  };
+  memory.ingest(question(1, 'When?'));
+  assert.ok(await runNext(options));
+  assert.equal(calls, 0);
+  status = 0;
+  t.mock.timers.tick(14_999);
+  assert.equal(await runNext(options), false);
+  t.mock.timers.tick(1);
+  assert.ok(await runNext(options));
+  t.mock.timers.tick(120_000);
+  assert.equal(await runNext(options), false);
+  assert.equal(sends, 1);
+  status = 410;
+  memory.ingest(question(2, 'Old tag'));
+  assert.ok(await runNext(options));
+  assert.equal(calls, 1);
+});
+
+test('a permanent provider denial returns a fixed answer once', async (t) => {
+  const memory = memoryFor(t);
+  const { adapter, replies } = collector();
+  memory.ingest(question(1, 'When?'));
+  const options = {
+    memory,
+    features,
+    adapter,
+    gate: () =>
+      fakeGate({
+        complete: async () => {
+          throw new RpcError(403);
+        },
+      }),
+  };
+  await runNext(options);
+  assert.deepEqual(replies, ['I couldn’t reach a reliable answer. Please try again later.']);
+  assert.equal(await runNext(options), false);
 });

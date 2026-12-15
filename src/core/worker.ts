@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import type { Adapter } from '../shared/adapter.ts';
 import type { Gateway } from '../shared/gateway.ts';
 import { RpcError } from '../shared/rpc.ts';
 import { answer, readInIsolation, type Features } from './answer.ts';
@@ -9,10 +10,10 @@ import { enrichAttachment, MediaError } from './media/index.ts';
 import type { Job, Memory } from './memory/index.ts';
 import { maxAttempts } from './memory/store.ts';
 
-export type Adapter = {
-  media(handle: string): Promise<Buffer>;
-  reply(handle: string, text: string, trace: string): Promise<void>;
-};
+export type { Adapter };
+function retryable(error: unknown) {
+  return !(error instanceof MediaError) && !(error instanceof RpcError && error.status < 500);
+}
 export type WorkerOptions = {
   memory: Memory;
   features: Features;
@@ -53,11 +54,13 @@ async function work(options: WorkerOptions, job: Job, trace: string) {
     case 'consolidate':
       return consolidate(memory, job, gate);
     case 'reply': {
+      await adapter.prepareReply?.(job.event.replyHandle!);
+      if (!memory.current(job)) return;
       let text: string;
       try {
         text = await answer(memory, job, gate, features);
       } catch (error) {
-        if (job.attempts < maxAttempts) throw error;
+        if (retryable(error) && job.attempts < maxAttempts) throw error;
         text = 'I couldn’t reach a reliable answer. Please try again later.';
       }
       // Never send an answer prepared against a stale revision. The adapter
@@ -86,9 +89,7 @@ export async function runNext(
         : error instanceof RpcError
           ? 'rpc_' + error.status
           : 'processing_failed';
-    const retry =
-      !(error instanceof MediaError) && !(error instanceof RpcError && error.status < 500);
-    memory.fail(job, reason, retry);
+    memory.fail(job, reason, retryable(error));
     console.warn('Job failed', { trace, kind: job.kind, attempt: job.attempts, reason });
   }
   return true;

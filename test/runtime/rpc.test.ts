@@ -10,9 +10,14 @@ import { gateServers } from '../../src/gate/server.ts';
 import { Audit, newTrace } from '../../src/gate/audit.ts';
 import { Sources } from '../../src/gate/sources.ts';
 import { callLocal, listenLocal } from '../../src/shared/rpc.ts';
+import { AmbiguousSend, InvalidCapability } from '../../src/shared/adapter.ts';
 import { fakeGate, memoryFor, message, question } from '../core/fixtures.ts';
 
-async function setup(t: TestContext, fetchImportedLinks = false) {
+async function setup(
+  t: TestContext,
+  fetchImportedLinks = false,
+  options: Partial<Parameters<typeof adapterServer>[0]> = {},
+) {
   const dir = mkdtempSync(join(tmpdir(), 'ipc-'));
   const groupId = 'unit-test';
   const memory = memoryFor(t, { fetchImportedLinks });
@@ -41,6 +46,7 @@ async function setup(t: TestContext, fetchImportedLinks = false) {
       reply: async (_, text) => {
         sent.push(text);
       },
+      ...options,
     },
     adapter.token,
     gate,
@@ -128,4 +134,28 @@ test('explicitly enabled historical reads become scoped grants only upon commit'
   assert.equal(memory.claim()?.url, 'https://example.org/a');
   assert.ok(sources.find('https://example.org/a'));
   assert.equal(memory.claim(), undefined);
+});
+
+test('the adapter distinguishes unavailable service, spent capabilities and uncertain delivery', async (t) => {
+  let connected = false;
+  const { adapter } = await setup(t, false, {
+    connected: () => connected,
+    prepareReply: async (handle) => {
+      if (handle.startsWith('x')) throw new InvalidCapability();
+    },
+    reply: async () => {
+      throw new AmbiguousSend();
+    },
+    media: async () => {
+      throw new InvalidCapability();
+    },
+  });
+  const client = adapterClient(adapter);
+  const handle = 'a'.repeat(32);
+  await assert.rejects(client.prepareReply!(handle), { status: 503 });
+  connected = true;
+  await client.prepareReply!(handle);
+  await assert.rejects(client.prepareReply!('x'.repeat(32)), { status: 410 });
+  await assert.rejects(client.reply(handle, 'Monday', newTrace()), { status: 409 });
+  await assert.rejects(client.media(handle), { status: 410 });
 });

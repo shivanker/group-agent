@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { Adapter } from '../core/worker.ts';
+import { AmbiguousSend, InvalidCapability, type Adapter } from '../shared/adapter.ts';
 import { eventSchema, handle, type ChatEvent } from '../shared/event.ts';
 import { traceId } from '../shared/gateway.ts';
 import { postFromEvent } from '../shared/provenance.ts';
@@ -7,6 +7,9 @@ import { callLocal, rpcServer, RpcError, type Endpoint } from '../shared/rpc.ts'
 
 export function adapterClient(endpoint: Endpoint): Adapter {
   return {
+    async prepareReply(handle) {
+      await callLocal(endpoint, '/v1/prepare-reply', { handle }, { timeoutMs: 5000 });
+    },
     async media(handle) {
       const result = await callLocal(
         endpoint,
@@ -39,14 +42,33 @@ export function adapterServer(
   token: string,
   gate: Endpoint,
 ) {
+  const handleOnly = z.strictObject({ handle });
+  async function invoke<T>(run: () => Promise<T>) {
+    try {
+      return await run();
+    } catch (error) {
+      if (error instanceof InvalidCapability) throw new RpcError(410);
+      if (error instanceof AmbiguousSend) throw new RpcError(409);
+      throw error;
+    }
+  }
   return rpcServer({
     '/v1/health': { token, run: () => ({ ready: adapter.connected?.() ?? true }) },
     '/v1/media': {
       token,
       run: (body) => {
-        const parsed = z.strictObject({ handle }).safeParse(body);
+        const parsed = handleOnly.safeParse(body);
         if (!parsed.success) throw new RpcError(400);
-        return adapter.media(parsed.data.handle);
+        return invoke(() => adapter.media(parsed.data.handle));
+      },
+    },
+    '/v1/prepare-reply': {
+      token,
+      run: async (body) => {
+        const parsed = handleOnly.safeParse(body);
+        if (!parsed.success) throw new RpcError(400);
+        if (adapter.prepareReply) await invoke(() => adapter.prepareReply!(parsed.data.handle));
+        if (adapter.connected && !adapter.connected()) throw new RpcError(503);
       },
     },
     '/v1/reply': {
@@ -64,7 +86,7 @@ export function adapterServer(
           if (!(error instanceof RpcError) || error.status !== 403) throw error;
           text = 'I couldn’t verify a link in my answer, so I’ve withheld it.';
         }
-        await adapter.reply(target, text, trace);
+        await invoke(() => adapter.reply(target, text, trace));
       },
     },
   });

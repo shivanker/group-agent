@@ -105,7 +105,7 @@ test('delayed bounded retries block only their own embedding, with durable item 
   const again = open();
   assert.equal(again.claim(), undefined);
   for (const attempt of [2, 3]) {
-    t.mock.timers.tick(1000 * 2 ** (attempt - 2));
+    t.mock.timers.tick(15_000 * 4 ** (attempt - 2));
     const retry = again.claim()!;
     assert.deepEqual(retry, { ...first, attempts: attempt });
     again.enrich(first, 'stale', 'stale');

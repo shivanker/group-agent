@@ -7,6 +7,7 @@ import {
   type downloadContentFromMessage,
 } from 'baileys';
 import qr from 'qrcode-terminal';
+import { AmbiguousSend } from '../../../src/shared/adapter.ts';
 import { type ChatEvent } from '../../../src/shared/event.ts';
 import { GateAgent, mediaHost, socketHost } from './gate.ts';
 import { onOriginals, decryptEdit } from './mutations.ts';
@@ -206,6 +207,9 @@ export function run(
     outbox.wake();
     return {
       connected: () => !closed && socket.status === 'open',
+      async prepareReply(handle: string) {
+        queue.checkReply(handle, now());
+      },
       async media(handle: string): Promise<Buffer> {
         if (closed) throw new Error('WhatsApp closed');
         const ref = queue.media(handle);
@@ -236,7 +240,7 @@ export function run(
           );
         } catch {
           // The remote side may already have accepted this send.
-          throw new Error('WhatsApp reply outcome unknown');
+          throw new AmbiguousSend('WhatsApp reply outcome unknown');
         }
       },
       async close(): Promise<void> {

@@ -230,12 +230,15 @@ export class Memory {
   fail(job: Job, reason: string, retry: boolean): void {
     if (!this.current(job)) return;
     const again = retry && job.attempts < maxAttempts;
+    // Allow time for an offline service or a rate-limited background job to
+    // recover. Keep the interactive model retry short while chat is online.
+    const delay = job.kind === 'reply' && reason !== 'rpc_503' ? 1000 : 15_000;
     this.#db
       .prepare('UPDATE jobs SET status=?,reason=?,ready=? WHERE id=?')
       .run(
         again ? 'queued' : 'failed',
         reason.slice(0, 1024),
-        again ? Date.now() + 1000 * 2 ** (job.attempts - 1) : 0,
+        again ? Date.now() + delay * 4 ** (job.attempts - 1) : 0,
         job.id,
       );
   }
