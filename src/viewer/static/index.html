@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Request audit · group-agent</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/app.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#timeline">Skip to timeline</a>
+
+    <header class="topbar">
+      <div class="brand">
+        <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="8" />
+          <path d="M7 17h4l3-7 4 13 3-6h4" />
+        </svg>
+        <div>
+          <h1>Request audit</h1>
+          <p class="subtitle">Outbound traffic through the network gate · read-only</p>
+        </div>
+      </div>
+      <div class="live">
+        <span id="updated" class="updated"></span>
+        <button id="live-toggle" type="button" class="live-toggle" aria-pressed="true">
+          <span class="pulse" aria-hidden="true"></span>
+          <span id="live-label">Live</span>
+        </button>
+      </div>
+    </header>
+
+    <main>
+      <form id="filters" class="controls" role="search" aria-label="Filter requests">
+        <div class="search-row">
+          <div class="search">
+            <svg class="search-icon" viewBox="0 0 20 20" aria-hidden="true">
+              <circle cx="8.5" cy="8.5" r="5.5" />
+              <path d="m13 13 4 4" />
+            </svg>
+            <label for="q" class="sr-only">Search requests</label>
+            <input
+              id="q"
+              type="search"
+              placeholder="Search operation, destination, reason, trace…"
+              maxlength="200"
+              autocomplete="off"
+              spellcheck="false"
+              aria-describedby="search-hint"
+            />
+            <kbd id="search-hint" class="hint" title="Press / to search"
+              ><span class="sr-only">Shortcut: </span>/</kbd
+            >
+          </div>
+          <button
+            id="filters-toggle"
+            type="button"
+            class="button filters-toggle"
+            aria-expanded="false"
+            aria-controls="filter-fields"
+          >
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M6 10h8M8.5 15h3" /></svg>
+            Filters <span id="filter-count" class="count" hidden></span>
+          </button>
+        </div>
+
+        <div id="filter-fields" class="filter-fields">
+          <div class="field">
+            <label for="range">Time</label>
+            <select id="range">
+              <option value="15m">Last 15 minutes</option>
+              <option value="1h">Last hour</option>
+              <option value="24h">Last 24 hours</option>
+              <option value="7d">Last 7 days</option>
+              <option value="all">All time</option>
+              <option value="custom">Custom range…</option>
+            </select>
+          </div>
+          <div class="field custom-range" hidden>
+            <label for="from">From</label>
+            <input id="from" type="datetime-local" step="1" />
+          </div>
+          <div class="field custom-range" hidden>
+            <label for="to">To</label>
+            <input id="to" type="datetime-local" step="1" />
+          </div>
+          <div class="field">
+            <label for="component">Component</label>
+            <select id="component">
+              <option value="">All components</option>
+              <option value="core">Core</option>
+              <option value="adapter">Adapter</option>
+              <option value="gate">Gate</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="provider">Provider</label>
+            <select id="provider">
+              <option value="">All providers</option>
+              <option value="__none__">No provider</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="destination">Destination</label>
+            <input
+              id="destination"
+              type="text"
+              list="destinations"
+              placeholder="Host or path contains…"
+              maxlength="200"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <datalist id="destinations"></datalist>
+          </div>
+          <fieldset class="field outcomes">
+            <legend>Outcome</legend>
+            <div class="chips">
+              <button type="button" class="chip" data-decision="allowed" aria-pressed="false">
+                <span class="glyph allowed" aria-hidden="true"></span>Allowed
+              </button>
+              <button type="button" class="chip" data-decision="blocked" aria-pressed="false">
+                <span class="glyph blocked" aria-hidden="true"></span>Blocked
+              </button>
+              <button type="button" class="chip" data-decision="failed" aria-pressed="false">
+                <span class="glyph failed" aria-hidden="true"></span>Failed
+              </button>
+            </div>
+          </fieldset>
+          <div class="field field-action">
+            <button id="clear" type="button" class="button ghost" disabled>Clear filters</button>
+          </div>
+        </div>
+      </form>
+
+      <section id="trace-banner" class="trace-banner" hidden aria-labelledby="trace-banner-title">
+        <div class="trace-banner-text">
+          <span class="eyebrow">Tracing</span>
+          <h2 id="trace-banner-title" class="mono"></h2>
+          <p id="trace-banner-stats"></p>
+        </div>
+        <button id="trace-clear" type="button" class="button">Show all requests</button>
+      </section>
+
+      <div class="layout">
+        <section class="timeline-panel" aria-labelledby="timeline-heading">
+          <div class="timeline-head">
+            <h2 id="timeline-heading">Timeline</h2>
+            <p id="summary" class="summary" aria-live="polite"></p>
+          </div>
+          <div id="banner" class="banner" role="alert" hidden>
+            <span id="banner-text"></span>
+            <button id="banner-retry" type="button" class="button small">Retry now</button>
+          </div>
+          <div class="columns" aria-hidden="true">
+            <span>Time</span><span>Outcome</span><span class="col-component">Component</span
+            ><span>Operation</span><span>Request</span><span class="num">Status</span
+            ><span class="num">Duration</span>
+          </div>
+          <ol id="timeline" class="timeline" aria-labelledby="timeline-heading"></ol>
+          <div id="state" class="state" hidden>
+            <div class="state-icon" aria-hidden="true"></div>
+            <h3 id="state-title"></h3>
+            <p id="state-text"></p>
+            <button id="state-action" type="button" class="button" hidden></button>
+          </div>
+          <div class="more">
+            <button id="load-more" type="button" class="button" hidden>Load older requests</button>
+          </div>
+        </section>
+
+        <aside id="detail" class="detail" aria-labelledby="detail-title" hidden>
+          <div class="detail-inner">
+            <header class="detail-head">
+              <button
+                id="detail-close"
+                type="button"
+                class="icon-button"
+                aria-label="Close details"
+              >
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15" /></svg>
+              </button>
+              <div>
+                <span id="detail-badge" class="badge"></span>
+                <h2 id="detail-title" tabindex="-1"></h2>
+                <p id="detail-time" class="detail-time"></p>
+              </div>
+            </header>
+            <div id="detail-reason" class="callout">
+              <span class="eyebrow" id="detail-reason-label">Why</span>
+              <p id="detail-reason-text"></p>
+            </div>
+            <section class="detail-section" aria-labelledby="request-heading">
+              <h3 id="request-heading">Request</h3>
+              <p class="request-line mono">
+                <span id="detail-method" class="method"></span>
+                <span id="detail-destination" class="destination"></span>
+              </p>
+              <dl id="detail-fields" class="fields"></dl>
+            </section>
+            <section class="detail-section" aria-labelledby="related-heading">
+              <div class="section-head">
+                <h3 id="related-heading">Trace</h3>
+                <button id="detail-trace" type="button" class="button small">
+                  Filter timeline to trace
+                </button>
+              </div>
+              <p class="trace-id">
+                <code id="detail-trace-id"></code>
+                <button id="copy-trace" type="button" class="button small ghost">Copy</button>
+              </p>
+              <div id="related" class="related" aria-live="polite"></div>
+            </section>
+          </div>
+        </aside>
+      </div>
+    </main>
+
+    <div id="announcer" class="sr-only" aria-live="polite"></div>
+  </body>
+</html>
