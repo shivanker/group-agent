@@ -1,0 +1,66 @@
+import { z } from 'zod';
+import type { Adapter } from '../core/worker.ts';
+import { eventSchema, handle, type ChatEvent } from '../shared/event.ts';
+import { traceId } from '../shared/gateway.ts';
+import { postFromEvent } from '../shared/provenance.ts';
+import { callLocal, rpcServer, RpcError, type Endpoint } from '../shared/rpc.ts';
+
+export function adapterClient(endpoint: Endpoint): Adapter {
+  return {
+    async media(handle) {
+      const result = await callLocal(
+        endpoint,
+        '/v1/media',
+        { handle },
+        { binary: true, limit: 32 * 1024 * 1024 },
+      );
+      if (!Buffer.isBuffer(result)) throw new RpcError(502);
+      return result;
+    },
+    async reply(handle, text, trace) {
+      await callLocal(endpoint, '/v1/reply', { handle, text, trace });
+    },
+  };
+}
+
+export function delivery(groupId: string, core: Endpoint, gate: Endpoint) {
+  return async (input: ChatEvent) => {
+    const event = eventSchema.parse(input);
+    if (event.groupId !== groupId || event.origin === 'import') throw new RpcError(403);
+    // Grant before enqueueing so even the fastest worker sees the source. If
+    // either step fails, the durable adapter outbox repeats both idempotently.
+    await callLocal(gate, '/v1/post', postFromEvent(event));
+    await callLocal(core, '/v1/events', event);
+  };
+}
+
+export function adapterServer(adapter: Adapter, token: string, gate: Endpoint) {
+  return rpcServer({
+    '/v1/media': {
+      token,
+      run: (body) => {
+        const parsed = z.strictObject({ handle }).safeParse(body);
+        if (!parsed.success) throw new RpcError(400);
+        return adapter.media(parsed.data.handle);
+      },
+    },
+    '/v1/reply': {
+      token,
+      run: async (body) => {
+        const parsed = z
+          .strictObject({ handle, text: z.string().trim().min(1).max(8000), trace: traceId })
+          .safeParse(body);
+        if (!parsed.success) throw new RpcError(400);
+        const { handle: target, trace } = parsed.data;
+        let { text } = parsed.data;
+        try {
+          await callLocal(gate, '/v1/check-reply', { text, trace });
+        } catch (error) {
+          if (!(error instanceof RpcError) || error.status !== 403) throw error;
+          text = 'I couldn’t verify a link in my answer, so I’ve withheld it.';
+        }
+        await adapter.reply(target, text, trace);
+      },
+    },
+  });
+}

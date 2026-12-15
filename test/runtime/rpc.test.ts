@@ -1,0 +1,131 @@
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { coreServer } from '../../src/core/server.ts';
+import { adapterClient, adapterServer, delivery } from '../../src/runtime/adapter.ts';
+import { importText } from '../../src/runtime/import.ts';
+import { gateServers } from '../../src/gate/server.ts';
+import { Audit, newTrace } from '../../src/gate/audit.ts';
+import { Sources } from '../../src/gate/sources.ts';
+import { callLocal, listenLocal } from '../../src/shared/rpc.ts';
+import { fakeGate, memoryFor, message, question } from '../core/fixtures.ts';
+
+async function setup(t: TestContext, fetchImportedLinks = false) {
+  const dir = mkdtempSync(join(tmpdir(), 'ipc-'));
+  const groupId = 'unit-test';
+  const memory = memoryFor(t, { fetchImportedLinks });
+  const core = { token: 'c'.repeat(32), socketPath: join(dir, 'core') };
+  const gate = { token: 'g'.repeat(32), socketPath: join(dir, 'gate') };
+  const adapter = { token: 'a'.repeat(32), socketPath: join(dir, 'adapter') };
+  const importToken = 'i'.repeat(32);
+  const audit = new Audit(':memory:', 1),
+    sources = new Sources(':memory:', groupId);
+  const broker = gateServers({
+    audit,
+    sources,
+    models: () => fakeGate(),
+    coreToken: 'm'.repeat(32),
+    adapterToken: gate.token,
+    importToken,
+    pages: true,
+    search: false,
+    fetchImportedLinks,
+  });
+  const receiver = coreServer(memory, groupId, core.token, importToken);
+  const sent: string[] = [];
+  const sender = adapterServer(
+    {
+      media: async (handle) => Buffer.from(handle),
+      reply: async (_, text) => {
+        sent.push(text);
+      },
+    },
+    adapter.token,
+    gate,
+  );
+  t.after(() => {
+    sender.close();
+    receiver.close();
+    broker.adapter.close();
+    sources.close();
+    audit.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await listenLocal(receiver, core.socketPath);
+  await listenLocal(sender, adapter.socketPath);
+  await listenLocal(broker.adapter, gate.socketPath);
+  return {
+    core,
+    adapter,
+    memory,
+    sent,
+    sources,
+    deliver: delivery(groupId, core, gate),
+    config: {
+      groupId,
+      core: { ...core, token: importToken },
+      gate: { ...gate, token: importToken },
+      dayFirst: true,
+      offsetMinutes: 0,
+      commit: false,
+      includeOverlaps: false,
+      fetchImportedLinks,
+    },
+  };
+}
+
+test('only normalized scoped events and bound handles reach the adapter and memory', async (t) => {
+  const { deliver, core, adapter, memory, sent, sources } = await setup(t);
+  const q = question(1, 'See https://example.org/ok');
+  await assert.rejects(deliver({ ...q, groupId: 'other' }), { status: 403 });
+  await assert.rejects(callLocal(core, '/v1/events', { ...q, groupId: 'other' }), { status: 403 });
+  assert.equal(sources.find('https://example.org/ok'), undefined);
+  await Promise.all([deliver(q), deliver(q)]);
+  assert.ok(sources.find('https://example.org/ok'));
+  assert.equal(memory.recent(10).length, 1);
+  const handle = q.replyHandle!;
+  for (const [path, extra] of [
+    ['/v1/reply', { text: 'send', trace: newTrace(), groupId: 'elsewhere' }],
+    ['/v1/media', { url: 'https://example.org' }],
+  ] as const) {
+    await assert.rejects(callLocal(adapter, path, { handle, ...extra }), { status: 400 });
+  }
+  const client = adapterClient(adapter);
+  assert.equal((await client.media(handle)).toString(), handle);
+  await client.reply(handle, 'Unapproved https://other.com', newTrace());
+  assert.equal(sent.length, 1);
+  assert.doesNotMatch(sent[0]!, /other\.com/);
+  assert.match(sent[0]!, /withheld/);
+});
+
+test('a local export previews without mutation, flags overlap, deduplicates and never answers tags', async (t) => {
+  const { memory, config, sources } = await setup(t);
+  const text =
+    '22/11/26, 00:01 - Jordan: overlap\n22/11/26, 00:03 - Jordan: @agent https://example.org/a';
+  memory.ingest(message(1, 'overlap'));
+  const preview = await importText(text, config);
+  assert.equal(preview.possibleOverlaps, 1);
+  assert.equal(preview.selected, 1);
+  assert.equal(memory.recent(10).length, 1);
+  assert.doesNotMatch(JSON.stringify(preview), /Jordan|agent|example/);
+  const commit = { ...config, commit: true };
+  await importText(text, commit);
+  assert.equal(memory.recent(10).length, 2);
+  assert.equal((await importText(text, commit)).duplicates, 1);
+  assert.equal(memory.claim(), undefined);
+  assert.equal(sources.find('https://example.org/a'), undefined);
+  await importText(text, { ...commit, includeOverlaps: true });
+  assert.equal(memory.recent(10).length, 3);
+});
+test('explicitly enabled historical reads become scoped grants only upon commit', async (t) => {
+  const { memory, config, sources } = await setup(t, true);
+  const text = '22/11/26, 00:03 - Jordan: @agent https://example.org/a';
+  await importText(text, config);
+  assert.equal(sources.find('https://example.org/a'), undefined);
+  await importText(text, { ...config, commit: true });
+  assert.equal(memory.claim()?.url, 'https://example.org/a');
+  assert.ok(sources.find('https://example.org/a'));
+  assert.equal(memory.claim(), undefined);
+});
