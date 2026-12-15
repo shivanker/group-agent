@@ -10,13 +10,21 @@ export const batch = z.strictObject({
   events: z.array(eventSchema).min(1).max(100),
 });
 
+const retry = z.strictObject({
+  commit: z.boolean(),
+  kind: z.enum(['attachment', 'links', 'embed', 'consolidate']).optional(),
+});
+
 export function coreServer(
   memory: Memory,
   groupId: string,
   eventToken: string,
   importToken: string,
   memberKey: string,
+  operatorToken?: string,
 ) {
+  if (operatorToken && (operatorToken === eventToken || operatorToken === importToken))
+    throw new Error('Operator access requires a separate token');
   // Key member labels per installation, including import pseudonyms. Keep the
   // original phone and linked-device addresses out of stored metadata.
   const alias = (id: string) =>
@@ -31,6 +39,25 @@ export function coreServer(
       mentions: event.mentions.map(alias),
     });
   return rpcServer({
+    ...(operatorToken && {
+      '/v1/jobs': {
+        token: operatorToken,
+        limit: 1024,
+        run: (body: unknown) => {
+          if (body !== null) throw new RpcError(400);
+          return memory.jobs();
+        },
+      },
+      '/v1/retry-failed': {
+        token: operatorToken,
+        limit: 1024,
+        run: (body: unknown) => {
+          const parsed = retry.safeParse(body);
+          if (!parsed.success) throw new RpcError(400);
+          return memory.retryFailed(parsed.data);
+        },
+      },
+    }),
     '/v1/events': {
       token: eventToken,
       limit: 1024 * 1024,
