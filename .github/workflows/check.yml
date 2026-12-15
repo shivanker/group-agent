@@ -24,6 +24,15 @@ jobs:
           sudo apt-get install -y --no-install-recommends ffmpeg
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run check
+      - name: Keep private files out of the Docker context
+        run: |
+          context=$(mktemp -d)
+          touch src/core/export.txt src/viewer/audit.sqlite packages/whatsapp/src/session.key
+          printf 'FROM scratch\nCOPY . /\n' | docker build --file - --output "type=local,dest=$context" .
+          test -f "$context/src/core/worker.ts"
+          test ! -e "$context/src/core/export.txt"
+          test ! -e "$context/src/viewer/audit.sqlite"
+          test ! -e "$context/packages/whatsapp/src/session.key"
       - name: Build and verify the offline containers from a private checkout
         run: |
           chmod -R go-rwx src packages/whatsapp/src
