@@ -8,6 +8,7 @@ import {
 } from '../../shared/event.ts';
 import { postedUrls } from '../../shared/links.ts';
 import { projectNotes, readNotes, saveNotes, type Note } from './notes.ts';
+import { jobSummary, retryFailed, type RetryRequest } from './operator.ts';
 import { find, indexPassage, unitVector } from './search.ts';
 import { contextRetryMs, maxAttempts, openStore, transaction, type Options } from './store.ts';
 
@@ -210,6 +211,14 @@ export class Memory {
     projectNotes(this.#db, this.#options.dataDir, onePage ? category : undefined);
   }
 
+  jobs() {
+    return jobSummary(this.#db, this.#options);
+  }
+
+  retryFailed(request: RetryRequest) {
+    return retryFailed(this.#db, this.#options, request);
+  }
+
   claim(lane: 'all' | 'reply' | 'background' = 'all'): Job | undefined {
     const db = this.#db;
     return transaction(db, () => {
@@ -288,7 +297,19 @@ export class Memory {
       const row = db
         .prepare('UPDATE jobs SET text=?,path=? WHERE id=? RETURNING source')
         .get(text, path, job.id);
-      indexPassage(db, Number(row!.source), job.event.text);
+      const source = Number(row!.source);
+      indexPassage(db, source, job.event.text);
+      // A manual retry can add evidence after embedding started or finished.
+      // Invalidate the old vector (also used for crash recovery) and fence
+      // late results. Queued embeddings already wait for all enrichments.
+      db.prepare(
+        'UPDATE events SET embedding=NULL,embedding_model=NULL WHERE id=? AND embedding IS NOT NULL',
+      ).run(source);
+      if (this.#options.embeddings)
+        db.prepare(
+          `UPDATE jobs SET status='queued',attempts=0,generation=generation+1,ready=0,reason=NULL
+           WHERE source=? AND kind='embed' AND status IN ('running','done')`,
+        ).run(source);
     });
   }
 

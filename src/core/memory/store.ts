@@ -24,6 +24,7 @@ export type Options = {
   embeddingModel?: string;
   fetchImportedLinks: boolean;
   pages?: boolean;
+  transcription?: boolean;
 };
 
 export function openStore({
