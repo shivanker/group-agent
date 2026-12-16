@@ -1,8 +1,8 @@
 # Group Agent
 
-A self-hosted assistant for one WhatsApp group. It keeps a searchable record of the conversation, reads shared material and answers **when directly tagged**. It can also answer a reply to one of its own messages, after a quick model judges that the reply is meant for it. If the operator enables it, members can ask for a reminder, a later follow-up or a repeating check, and the agent posts at the time they asked for.
+A self-hosted assistant for one WhatsApp group. It keeps a searchable record of the conversation, reads shared material and answers **when directly tagged**. It can also answer a reply to one of its own messages, unless a quick model judges that the reply is meant for another member. If the operator enables it, members can ask for a reminder, a later follow-up or a repeating check, and the agent posts at the time they asked for.
 
-For example, a voice note proposes Friday. A revised schedule later confirms Monday. When someone tags the agent to ask when the release is, it can cite the confirmation and distinguish it from the earlier proposal. A plain name, a quoted tag, a reply to another member or an imported message stays silent, and so does a plain “thanks” in reply to the agent.
+For example, a voice note proposes Friday. A revised schedule later confirms Monday. When someone tags the agent to ask when the release is, it can cite the confirmation and distinguish it from the earlier proposal. A plain name, a quoted tag, a reply to another member or an imported message stays silent.
 
 **Use a consenting test group and a dedicated account for the first live run.** Both [Baileys](packages/baileys/README.md) and [GOWA](packages/gowa/README.md) are unofficial integrations unaffiliated with WhatsApp or Meta. Linking a device grants account-wide access and can put the account at risk. Live operation sends selected group content to external providers, even when nobody tags the agent.
 
