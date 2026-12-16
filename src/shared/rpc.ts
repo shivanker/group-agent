@@ -124,7 +124,7 @@ export async function listenLocal(server: Server, socketPath: string): Promise<v
   // Linux sockaddr_un.sun_path has 108 bytes including the terminating NUL.
   if (!socketPath || socketPath.includes('\0') || Buffer.byteLength(socketPath) > 107)
     throw new Error('Invalid Unix socket path');
-  const lock = lockFile(socketPath + '.lock');
+  const lock = lockFile(socketPath + '.lock', 'socket');
   try {
     const existing = lstatSync(socketPath, { throwIfNoEntry: false });
     if (existing) await removeStaleSocket(socketPath, existing);

@@ -25,7 +25,7 @@ export function acquire(mode: Invocation['mode']) {
   privateDirectory('private');
   checkRestore(mode);
   try {
-    return lockFile('private/' + mode + '.lock');
+    return lockFile('private/' + mode + '.lock', 'operator');
   } catch {
     throw new OperatorError(
       'Operator lock unavailable. Check for another action in progress or unsafe permissions under private/.',
