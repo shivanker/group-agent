@@ -12,10 +12,18 @@ export function privateDirectory(path: string) {
   }
 }
 
+export function checkRestore(mode: Invocation['mode']) {
+  if (lstatSync('private/restore-' + mode, { throwIfNoEntry: false }))
+    throw new OperatorError(
+      'An earlier restore was interrupted. Keep services stopped and see the recovery section in docs/operations.md.',
+    );
+}
+
 // An advisory per-checkout lock for operator actions. A crash or Ctrl+C
 // releases the SQLite lock without requiring stale PID or lock file cleanup.
 export function acquire(mode: Invocation['mode']) {
   privateDirectory('private');
+  checkRestore(mode);
   try {
     return lockFile('private/' + mode + '.lock');
   } catch {
