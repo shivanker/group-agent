@@ -3,6 +3,7 @@
 import { lstatSync, readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 import { OperatorError } from './args.ts';
+import { persistent, ipc, providers, serviceSecrets } from './layout.ts';
 
 export type Mode = 'live' | 'demo';
 
@@ -19,11 +20,6 @@ const defaults: Record<string, string> = {
   FETCH_IMPORTED_LINKS: 'false',
   AUDIT_DAYS: '30',
 };
-const dataDirs =
-  'core gate adapter audit ipc ipc/core ipc/adapter ipc/gate-core ipc/gate-adapter'.split(' ');
-const serviceSecrets = 'core adapter gate-core gate-adapter import members operator'.split(' ');
-const providers = ['openai', 'anthropic'];
-
 // An issue for a missing, redirected, linked, foreign or non-private path.
 function check(path: string, kind: 'directory' | 'file'): string | undefined {
   try {
@@ -136,7 +132,8 @@ export function readiness(mode: Mode, config: Record<string, string>): string[] 
     found.forEach(add);
     return !found.some(Boolean);
   };
-  if (parents('data')) for (const dir of dataDirs) add(check(`data/${mode}/${dir}`, 'directory'));
+  if (parents('data'))
+    for (const dir of [...persistent, ...ipc]) add(check(`data/${mode}/${dir}`, 'directory'));
   if (parents('secrets')) {
     for (const name of serviceSecrets) {
       const path = `secrets/${mode}/${name}`;

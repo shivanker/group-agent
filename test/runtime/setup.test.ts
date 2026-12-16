@@ -22,8 +22,13 @@ function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'agent-setup-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const path = (relative: string) => join(root, relative);
-  mkdirSync(path('scripts'));
-  for (const file of ['scripts/setup.ts', '.env.example', 'package.json']) {
+  mkdirSync(path('scripts/ops'), { recursive: true });
+  for (const file of [
+    'scripts/setup.ts',
+    'scripts/ops/layout.ts',
+    '.env.example',
+    'package.json',
+  ]) {
     copyFileSync(new URL('../../' + file, import.meta.url), path(file));
   }
   const run = (mode: string) =>

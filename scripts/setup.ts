@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { chmodSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { persistent, ipc, providers, serviceSecrets } from './ops/layout.ts';
 
 process.chdir(fileURLToPath(new URL('..', import.meta.url)));
 process.umask(0o077);
@@ -27,31 +28,11 @@ for (const base of ['data', 'secrets']) {
   ensure(base);
   ensure(base + '/' + mode);
 }
-for (const dir of [
-  'core',
-  'gate',
-  'adapter',
-  'audit',
-  'ipc',
-  'ipc/core',
-  'ipc/adapter',
-  'ipc/gate-core',
-  'ipc/gate-adapter',
-]) {
-  ensure(`data/${mode}/${dir}`);
-}
-for (const name of [
-  'core',
-  'adapter',
-  'gate-core',
-  'gate-adapter',
-  'import',
-  'members',
-  'operator',
-]) {
+for (const dir of [...persistent, ...ipc]) ensure(`data/${mode}/${dir}`);
+for (const name of serviceSecrets) {
   ensure(`secrets/${mode}/${name}`, randomBytes(32).toString('hex') + '\n');
 }
-for (const provider of ['anthropic', 'openai']) ensure(`secrets/${mode}/${provider}`, '');
+for (const provider of providers) ensure(`secrets/${mode}/${provider}`, '');
 const template = readFileSync('.env.example', 'utf8')
   .replace('MODE=demo', 'MODE=' + mode)
   .replace('RUN_AS=1000:1000', `RUN_AS=${uid}:${gid}`)
