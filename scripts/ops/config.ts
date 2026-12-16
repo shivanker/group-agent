@@ -21,7 +21,7 @@ const defaults: Record<string, string> = {
   AUDIT_DAYS: '30',
 };
 // An issue for a missing, redirected, linked, foreign or non-private path.
-function check(path: string, kind: 'directory' | 'file'): string | undefined {
+export function checkPrivate(path: string, kind: 'directory' | 'file'): string | undefined {
   try {
     const stat = lstatSync(path, { throwIfNoEntry: false });
     if (!stat) return `Missing ${path}. Run setup for this mode.`;
@@ -60,7 +60,7 @@ export function readConfig(mode: Mode): Record<string, string> {
     gid = process.getgid?.();
   if (!uid || !gid) throw new OperatorError('Use an unprivileged Linux user with Docker access.');
   const file = '.env.' + mode;
-  const issue = check(file, 'file');
+  const issue = checkPrivate(file, 'file');
   if (issue) throw new OperatorError(issue);
   let env: NodeJS.Dict<string>, known: string[];
   try {
@@ -128,17 +128,18 @@ export function readiness(mode: Mode, config: Record<string, string>): string[] 
 
   // Children of a missing or unsafe parent would only repeat its issue.
   const parents = (base: string) => {
-    const found = [base, `${base}/${mode}`].map((path) => check(path, 'directory'));
+    const found = [base, `${base}/${mode}`].map((path) => checkPrivate(path, 'directory'));
     found.forEach(add);
     return !found.some(Boolean);
   };
   if (parents('data'))
-    for (const dir of [...persistent, ...ipc]) add(check(`data/${mode}/${dir}`, 'directory'));
+    for (const dir of [...persistent, ...ipc])
+      add(checkPrivate(`data/${mode}/${dir}`, 'directory'));
   if (parents('secrets')) {
     for (const name of serviceSecrets) {
       const path = `secrets/${mode}/${name}`;
       add(
-        check(path, 'file') ??
+        checkPrivate(path, 'file') ??
           (/^[a-f0-9]{64}$/.test(read(path))
             ? undefined
             : `${path} must hold one 64-character lowercase hex secret. Restore it from a backup. Setup preserves existing secrets.`),
@@ -147,7 +148,7 @@ export function readiness(mode: Mode, config: Record<string, string>): string[] 
     for (const name of providers) {
       const path = `secrets/${mode}/${name}`;
       add(
-        check(path, 'file') ??
+        checkPrivate(path, 'file') ??
           (mode === 'live' && required.has(name) && !read(path)
             ? `Put the ${name} API key alone on one line in ${path}, or change the provider and model settings in ${file} so ${name} is unused.`
             : undefined),

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -135,6 +136,8 @@ test(
     running(...base);
     mkdirSync(path('data/live/adapter/whatsapp'));
     const db = new DatabaseSync(path('data/live/adapter/whatsapp/state.sqlite'));
+    chmodSync(path('data/live/adapter/whatsapp/state.sqlite'), 0o600);
+    chmodSync(path('data/live/adapter/whatsapp'), 0o700);
     db.exec(
       "CREATE TABLE account(group_id TEXT, creds TEXT); INSERT INTO account VALUES('123456@g.us',NULL)",
     );
@@ -205,5 +208,38 @@ test(
     running(...base);
     writeFileSync(path('.env.live'), 'MODE=demo');
     assert.equal(run(['stop']).calls.at(-1)?.at(-1), 'down');
+  },
+);
+
+test(
+  'starting after an interrupted pairing-state write recovers the last committed session',
+  { skip },
+  (t) => {
+    const { configure, path, run } = fixture(t);
+    configure();
+    const dir = path('data/live/adapter/whatsapp');
+    mkdirSync(dir, { mode: 0o700 });
+    const crash = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `
+    import {DatabaseSync} from 'node:sqlite';
+    process.umask(0o077);
+    const db=new DatabaseSync('state.sqlite');
+    db.exec("PRAGMA cache_size=8; CREATE TABLE account (group_id TEXT, creds TEXT); CREATE TABLE blobs (val BLOB)");
+    db.prepare("INSERT INTO account VALUES('123456@g.us',?)").run(JSON.stringify({me:{id:'synthetic'}}));
+    db.exec("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100) INSERT INTO blobs SELECT zeroblob(4096) FROM n");
+    db.exec("BEGIN IMMEDIATE; UPDATE account SET creds=NULL; UPDATE blobs SET val=randomblob(4096)");
+    process.kill(process.pid,'SIGKILL');
+  `,
+      ],
+      { cwd: dir },
+    );
+    assert.equal(crash.signal, 'SIGKILL');
+    assert(existsSync(join(dir, 'state.sqlite-journal')));
+    assert.equal(run(['start']).calls[0]?.at(-1), 'whatsapp');
+    assert(!existsSync(join(dir, 'state.sqlite-journal')));
   },
 );

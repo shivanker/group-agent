@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { type Invocation, OperatorError } from './args.ts';
 import { baseServices, checkEngine, compose, containers, type Container } from './compose.ts';
-import { type Mode, readiness } from './config.ts';
+import { checkPrivate, type Mode, readiness } from './config.ts';
 import { backup } from './snapshots.ts';
 import { importChat } from './work.ts';
 
@@ -80,8 +80,14 @@ export async function doctor(mode: Mode, config: Record<string, string>) {
 // A cancelled first pairing also leaves an account database behind.
 function paired(group: string) {
   if (!existsSync(session)) return false;
-  const db = new DatabaseSync(session, { readOnly: true });
+  const problem =
+    checkPrivate('data/live/adapter/whatsapp', 'directory') ?? checkPrivate(session, 'file');
+  if (problem) throw new OperatorError(problem);
+  // SQLite needs write access to roll back a hot journal after a crash.
+  // Restrict the query itself and never return the credential payload.
+  const db = new DatabaseSync(session);
   try {
+    db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON');
     return !!db
       .prepare("SELECT 1 FROM account WHERE group_id=? AND json_type(creds,'$.me.id')='text'")
       .get(group);
