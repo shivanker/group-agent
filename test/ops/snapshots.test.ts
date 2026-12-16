@@ -14,13 +14,16 @@ import fs, {
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { Memory } from '../../src/core/memory/index.ts';
+import { Sources } from '../../src/gate/sources.ts';
 import { acquire } from '../../scripts/ops/lock.ts';
 import { backup, restore } from '../../scripts/ops/snapshots.ts';
 
 const skip = !process.getuid?.() || !process.getgid?.() ? 'Requires an unprivileged user' : false;
-const db = 'data/live/core/memory.sqlite';
+const db = 'data/live/core/fixture.bin';
 function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'snapshot-'));
   const cwd = process.cwd();
@@ -142,3 +145,63 @@ test(
     acquire('demo').close();
   },
 );
+
+test(
+  'blank or missing group settings do not turn an existing deployment into a fresh checkout',
+  { skip },
+  (t) => {
+    const { env } = fixture(t);
+    const snapshot = backup('live');
+    writeFileSync('.env.live', env.replace('111@g.us', ''));
+    for (const commit of [false, true])
+      assert.throws(() => restore('live', snapshot, commit), /group/);
+    rmSync('.env.live');
+    assert.throws(() => restore('live', snapshot, true), /group/);
+    assert(existsSync(db));
+  },
+);
+
+test(
+  'the stored group is authoritative even when the local environment has been edited',
+  { skip },
+  (t) => {
+    fixture(t);
+    const snapshot = backup('live');
+    const path = 'data/live/core/memory.sqlite';
+    writeFileSync(path, '', { mode: 0o600 });
+    const memory = new DatabaseSync(path);
+    memory.exec("CREATE TABLE config (group_id TEXT); INSERT INTO config VALUES ('222@g.us')");
+    memory.close();
+    assert.throws(() => restore('live', snapshot, true), /group/);
+    assert(existsSync(path));
+    assert(!existsSync('private/restore-live'));
+    assert.throws(() => backup('live'), /group/);
+  },
+);
+
+test('checks the group in the core, gate and WhatsApp storage before swapping', { skip }, (t) => {
+  fixture(t);
+  const groupId = '111@g.us';
+  const old = process.umask(0o077);
+  t.after(() => {
+    process.umask(old);
+  });
+  new Memory({
+    dataDir: 'data/live/core',
+    groupId,
+    embeddings: false,
+    fetchImportedLinks: false,
+  }).close();
+  new Sources('data/live/gate/sources.sqlite', groupId).close();
+  mkdirSync('data/live/adapter/whatsapp');
+  const adapter = 'data/live/adapter/whatsapp/state.sqlite';
+  const db = new DatabaseSync(adapter);
+  db.exec("CREATE TABLE account (group_id TEXT); INSERT INTO account VALUES('111@g.us')");
+  db.close();
+  const copy = backup('live');
+  assert(restore('live', copy, true).previous);
+  const other = new DatabaseSync(adapter);
+  other.exec("UPDATE account SET group_id='222@g.us'");
+  other.close();
+  assert.throws(() => restore('live', copy, true), /group/);
+});

@@ -19,10 +19,13 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { parseEnv } from 'node:util';
+import { DatabaseSync } from 'node:sqlite';
 import { OperatorError } from './args.ts';
 import type { Mode } from './config.ts';
 import { ipc, persistent, providers, serviceSecrets } from './layout.ts';
 import { privateDirectory } from './lock.ts';
+
+const maxManifest = 4 * 1024 * 1024;
 
 function requirePrivate(path: string, directory: boolean) {
   const stat = lstatSync(path, { throwIfNoEntry: false });
@@ -88,11 +91,61 @@ function inventory(root: string, mode: Mode, target?: string) {
   return entries;
 }
 
+function hasState(root: string) {
+  const live = join(root, 'data/live');
+  if (!lstatSync(live, { throwIfNoEntry: false })) return false;
+  requirePrivate(join(root, 'data'), true);
+  requirePrivate(live, true);
+  let found = false;
+  for (const dir of persistent) {
+    const path = join(live, dir);
+    if (!lstatSync(path, { throwIfNoEntry: false })) continue;
+    requirePrivate(path, true);
+    if (readdirSync(path).length) found = true;
+  }
+  return found;
+}
+
+// Compare the configured group with each independent binding. The current
+// installation is read-only. A staged copy may need SQLite journal recovery.
+function checkGroup(root: string, group: string | undefined, readOnly: boolean) {
+  if (!hasState(root)) return;
+  const mismatch = new OperatorError(
+    'Cannot verify the stored group. Check GROUP_ID and the private databases, or use a fresh checkout.',
+  );
+  if (!group || group.length > 256 || !/^\d+(?:-\d+)?@g\.us$/.test(group)) throw mismatch;
+  const bindings = [
+    ['core/memory.sqlite', 'SELECT group_id AS value FROM config', group],
+    [
+      'gate/sources.sqlite',
+      'SELECT groupKey AS value FROM identity',
+      createHash('sha256').update(group).digest('hex'),
+    ],
+    ['adapter/whatsapp/state.sqlite', 'SELECT group_id AS value FROM account', group],
+  ] as const;
+  for (const [name, query, expected] of bindings) {
+    const path = join(root, 'data/live', name);
+    if (!lstatSync(path, { throwIfNoEntry: false })) continue;
+    requirePrivate(dirname(path), true);
+    requirePrivate(path, false);
+    try {
+      const db = new DatabaseSync(path, { readOnly });
+      try {
+        db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON');
+        if (db.prepare(query).get()?.value !== expected) throw mismatch;
+      } finally {
+        db.close();
+      }
+    } catch {
+      throw mismatch;
+    }
+  }
+}
+
 function verify(path: string, mode: Mode, target?: string) {
   requirePrivate(path, true);
   const file = join(path, 'manifest.json');
-  if (requirePrivate(file, false).size > 4 * 1024 * 1024)
-    throw new OperatorError('Invalid manifest.');
+  if (requirePrivate(file, false).size > maxManifest) throw new OperatorError('Invalid manifest.');
   const invalid = new OperatorError(
     'Backup verification failed. Check the mode, manifest and original files.',
   );
@@ -134,11 +187,20 @@ export function backup(mode: Mode, requested?: string) {
     throw new OperatorError('Use a new backup directory. The destination already exists.');
   mkdirSync(path, { mode: 0o700 });
   try {
-    const entries = inventory('.', mode, path);
+    let entries = inventory('.', mode, path);
     if (JSON.stringify(entries) !== JSON.stringify(inventory(path, mode)))
       throw new OperatorError('Copy verification failed.');
+    if (mode === 'live') {
+      checkGroup(path, parseEnv(readFileSync(join(path, '.env.live'), 'utf8')).GROUP_ID, false);
+      // Recovery can change the database and remove SQLite sidecars in the copy.
+      if (entries.some(([name]) => /-(?:journal|wal|shm)$/.test(name)))
+        entries = inventory(path, mode);
+    }
     const manifest = { version: 1, mode, created: new Date().toISOString(), entries };
-    writeFileSync(join(path, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', {
+    const json = JSON.stringify(manifest, null, 2) + '\n';
+    if (Buffer.byteLength(json) > maxManifest)
+      throw new OperatorError('Too many files for a restorable backup. Check storage contents.');
+    writeFileSync(join(path, 'manifest.json'), json, {
       mode: 0o600,
       flag: 'wx',
       flush: true,
@@ -164,20 +226,24 @@ export function restore(mode: Mode, path: string, commit: boolean) {
 
     const file = '.env.' + mode;
     const current = lstatSync(file, { throwIfNoEntry: false });
-    if (current) {
-      requirePrivate(file, false);
-      const before = parseEnv(readFileSync(file, 'utf8'));
-      const after = parseEnv(readFileSync(join(stage ?? path, file), 'utf8'));
-      if (
-        before.MODE !== mode ||
-        (mode === 'live' && before.GROUP_ID && before.GROUP_ID !== after.GROUP_ID)
-      )
-        throw new OperatorError(
-          'The backup belongs to another group or mode. Use a separate checkout.',
-        );
-    }
+    if (current) requirePrivate(file, false);
+    const before = current ? parseEnv(readFileSync(file, 'utf8')) : undefined;
+    const after = parseEnv(readFileSync(join(stage ?? path, file), 'utf8'));
+    if (
+      (before && before.MODE !== mode) ||
+      (mode === 'live' &&
+        ((before?.GROUP_ID && before.GROUP_ID !== after.GROUP_ID) ||
+          (!before?.GROUP_ID && hasState('.'))))
+    )
+      throw new OperatorError(
+        'The backup belongs to another group or the current group is unknown. Check the configuration or use a separate checkout.',
+      );
 
     if (!stage) return { created };
+    if (mode === 'live') {
+      checkGroup('.', before?.GROUP_ID, true);
+      checkGroup(stage, after.GROUP_ID, false);
+    }
     for (const dir of ipc) mkdirSync(join(stage, 'data', mode, dir), { mode: 0o700 });
     for (const dir of ['data', 'secrets']) privateDirectory(dir);
     const paths = ['data/' + mode, 'secrets/' + mode, file];
