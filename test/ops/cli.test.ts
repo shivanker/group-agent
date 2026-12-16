@@ -1,0 +1,209 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test, type TestContext } from 'node:test';
+
+const skip = !process.getuid?.() || !process.getgid?.() ? 'Requires an unprivileged user' : false;
+const base = ['core', 'gate', 'viewer'];
+
+// Copy only the host files into a checkout with no node_modules. Record CLI
+// invocations through a fake local Docker binary. No actual WhatsApp session.
+function fixture(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), 'ops-cli-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const app = join(root, 'app');
+  const path = (name: string) => join(app, name);
+  const ops = new URL('../../scripts/ops/', import.meta.url);
+  for (const name of [
+    'agent',
+    'package.json',
+    '.env.example',
+    'scripts/agent.ts',
+    'scripts/setup.ts',
+    ...readdirSync(ops)
+      .filter((f) => f.endsWith('.ts'))
+      .map((f) => 'scripts/ops/' + f),
+    'src/shared/rpc.ts',
+    'src/shared/lock.ts',
+    'src/shared/operator.ts',
+  ]) {
+    mkdirSync(dirname(path(name)), { recursive: true });
+    copyFileSync(new URL('../../' + name, import.meta.url), path(name));
+  }
+  writeFileSync(
+    join(root, 'docker'),
+    `#!/usr/bin/env node
+const fs = require('node:fs');
+const args=process.argv.slice(2);
+if(args[0]==='ps'){
+  for(const service of JSON.parse(fs.readFileSync('running','utf8'))) console.log(JSON.stringify([process.cwd(),service,'running','Up (healthy)',service==='pair'?'True':'False']));
+} else if(args[0]==='info')console.log('[]');
+else if (args[0]==='compose') {
+  if (args.includes('run') && args.includes('import'))fs.writeFileSync('received',fs.readFileSync(0));
+  fs.appendFileSync('commands',JSON.stringify(args)+'\\n');
+  if(args.includes('build') && fs.existsSync('fail-build'))process.exit(23);
+  if(args.includes('down'))fs.writeFileSync('running','[]');
+} else process.exit(1);
+`,
+    { mode: 0o700 },
+  );
+  function running(...services: string[]) {
+    writeFileSync(path('running'), JSON.stringify(services));
+  }
+  running();
+  const run = (args: string[], status = 0, input?: string) => {
+    writeFileSync(path('commands'), '');
+    const result = spawnSync(path('agent'), args, {
+      env: {
+        PATH: root + ':' + process.env.PATH,
+        MODE: 'demo',
+        COMPOSE_PROFILES: 'tools,whatsapp',
+      },
+      cwd: root,
+      encoding: 'utf8',
+      input,
+    });
+    const output = result.stdout + result.stderr;
+    assert.equal(result.status, status, output);
+    const lines = readFileSync(path('commands'), 'utf8').trim();
+    assert.doesNotMatch(output + lines, /123456@g\.us|PRIVATE_EXPORT|SYNTHETIC_KEY/);
+    return {
+      output,
+      calls: lines ? lines.split('\n').map((line) => JSON.parse(line) as string[]) : [],
+    };
+  };
+  function configure() {
+    run(['setup']);
+    writeFileSync(
+      path('.env.live'),
+      readFileSync(path('.env.live'), 'utf8').replace('GROUP_ID=', 'GROUP_ID=123456@g.us'),
+    );
+    writeFileSync(path('secrets/live/openai'), 'SYNTHETIC_KEY');
+  }
+  return { root, run, path, configure, running };
+}
+
+test(
+  'operator entry point needs no installation, stays local and checks setup before launch',
+  { skip },
+  (t) => {
+    const { run, path, configure } = fixture(t);
+    assert.match(run(['--help']).output, /retry-failed/);
+    assert.match(run(['doctor'], 1).output, /Missing .env.live/);
+    assert(!existsSync(path('private')));
+    run(['setup']);
+    assert.match(run(['doctor'], 1).output, /GROUP_ID/);
+    configure();
+    assert.match(run(['doctor']).output, /is stopped/);
+    assert.match(run(['start'], 1).output, /pair/);
+    const start = run(['start', '--core-only']).calls[0]!;
+    assert.equal(start[start.indexOf('--project-name') + 1], 'group-agent-live');
+    assert.deepEqual(start.slice(-3), ['gate', 'core', 'viewer']);
+    assert.match(run(['viewer']).output, /127\.0\.0\.1:4664/);
+    run(['--demo', 'setup']);
+    assert.match(run(['--demo', 'viewer']).output, /127\.0\.0\.1:4663/);
+    assert.match(run(['--demo', 'pair'], 1).output, /disabled/);
+  },
+);
+
+test(
+  'pairing refuses redirection and overlapping sessions and startup requires saved credentials',
+  { skip },
+  (t) => {
+    const { run, path, configure, running } = fixture(t);
+    configure();
+    running(...base);
+    assert.match(run(['pair'], 1).output, /interactive/);
+    running(...base, 'whatsapp');
+    assert.match(run(['pair'], 1).output, /Stop the adapter/);
+    assert.match(run(['start', '--core-only'], 1).output, /already running/);
+    running(...base, 'pair');
+    assert.equal(run(['update'], 1).calls.length, 0);
+    assert.equal(run(['start'], 1).calls.length, 0);
+    running(...base);
+    mkdirSync(path('data/live/adapter/whatsapp'));
+    const db = new DatabaseSync(path('data/live/adapter/whatsapp/state.sqlite'));
+    db.exec(
+      "CREATE TABLE account(group_id TEXT, creds TEXT); INSERT INTO account VALUES('123456@g.us',NULL)",
+    );
+    assert.match(run(['start'], 1).output, /pair/);
+    db.prepare('UPDATE account SET creds=?').run(JSON.stringify({ me: { id: 'synthetic' } }));
+    db.close();
+    assert.equal(run(['start']).calls.at(-1)?.at(-1), 'whatsapp');
+    assert.match(run(['restart', 'whatsapp'], 1).output, /stopped/);
+    assert.deepEqual(run(['restart', 'viewer']).calls[0]?.slice(-2), [
+      '--force-recreate',
+      'viewer',
+    ]);
+    assert.deepEqual(run(['logs', 'core', '--tail', '3', '-f']).calls[0]?.slice(-5), [
+      'logs',
+      '--tail',
+      '3',
+      '--follow',
+      'core',
+    ]);
+  },
+);
+
+test(
+  'import resolves files from the caller, sends only stdin and previews by default',
+  { skip },
+  (t) => {
+    const { run, root, path, running, configure } = fixture(t);
+    configure();
+    running(...base);
+    const file = 'PRIVATE_EXPORT with spaces.txt';
+    writeFileSync(join(root, file), 'PRIVATE_EXPORT');
+    const args = run(['import', file, '--offset-minutes=-120', '--month-first']).calls[0]!;
+    assert.deepEqual(args.slice(-7), [
+      'run',
+      '--rm',
+      '--no-deps',
+      '-T',
+      'import',
+      '--offset-minutes=-120',
+      '--month-first',
+    ]);
+    assert.equal(readFileSync(path('received'), 'utf8'), 'PRIVATE_EXPORT');
+    assert.equal(run(['import', '--commit'], 0, 'second').calls[0]!.at(-1), '--commit');
+    assert.equal(readFileSync(path('received'), 'utf8'), 'second');
+    assert.equal(run(['import', 'missing-PRIVATE_EXPORT'], 1).calls.length, 0);
+  },
+);
+
+test(
+  'an update builds first, snapshots offline and preserves the running service set',
+  { skip },
+  (t) => {
+    const { run, path, configure, running } = fixture(t);
+    configure();
+    running(...base);
+    writeFileSync(path('fail-build'), '');
+    assert.equal(run(['update'], 23).calls.length, 1);
+    rmSync(path('fail-build'));
+    assert.equal(run(['backup'], 1).calls.length, 0);
+    assert.equal(run(['restore', 'backup', '--commit'], 1).calls.length, 0);
+    const { calls } = run(['update']);
+    assert.equal(calls.length, 3);
+    assert(calls[0]?.includes('build'));
+    assert.equal(calls[1]?.at(-1), 'down');
+    assert.deepEqual(calls[2]?.slice(-3), base);
+    assert.equal(readdirSync(path('private/backups')).length, 1);
+    assert.equal(run(['update']).calls.length, 1);
+    running(...base);
+    writeFileSync(path('.env.live'), 'MODE=demo');
+    assert.equal(run(['stop']).calls.at(-1)?.at(-1), 'down');
+  },
+);
