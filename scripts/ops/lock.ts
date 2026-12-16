@@ -1,6 +1,8 @@
 import { chmodSync, lstatSync, mkdirSync } from 'node:fs';
 import { lockFile } from '../../src/shared/lock.ts';
 import { OperatorError, type Invocation } from './args.ts';
+import { checkPrivate, type Mode } from './config.ts';
+import { sockets } from './layout.ts';
 
 export function privateDirectory(path: string) {
   const existing = lstatSync(path, { throwIfNoEntry: false });
@@ -30,5 +32,35 @@ export function acquire(mode: Invocation['mode'], command?: Invocation['command'
     throw new OperatorError(
       'Operator lock unavailable. Check for another action in progress or unsafe permissions under private/.',
     );
+  }
+}
+
+// Docker labels are not a lock. Also exclude local services for the whole
+// offline operation, including the interval between the restore renames.
+export function withServiceLocks<T>(mode: Mode, action: () => T): T {
+  const base = 'data/' + mode + '/ipc';
+  const locks: ReturnType<typeof lockFile>[] = [];
+  try {
+    for (const path of ['data', 'data/' + mode, base]) {
+      if (!lstatSync(path, { throwIfNoEntry: false })) return action();
+      const issue = checkPrivate(path, 'directory');
+      if (issue) throw new OperatorError(issue);
+    }
+    for (const name of sockets) {
+      const directory = base + '/' + name;
+      if (!lstatSync(directory, { throwIfNoEntry: false })) continue;
+      const issue = checkPrivate(directory, 'directory');
+      if (issue) throw new OperatorError(issue);
+      try {
+        locks.push(lockFile(directory + '/api.sock.lock', 'socket'));
+      } catch {
+        throw new OperatorError(
+          'Cannot lock storage. Stop all services using this checkout and check the socket directory permissions.',
+        );
+      }
+    }
+    return action();
+  } finally {
+    for (const lock of locks) lock.close();
   }
 }

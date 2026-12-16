@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
+import { lockFile } from '../../src/shared/lock.ts';
 
 const skip = !process.getuid?.() || !process.getgid?.() ? 'Requires an unprivileged user' : false;
 const base = ['core', 'gate', 'viewer'];
@@ -279,3 +280,16 @@ test(
     assert.match(run(['setup'], 1).output, /interrupted/);
   },
 );
+
+test('a service lock protects state even when Docker reports no containers', { skip }, (t) => {
+  const { path, run, configure } = fixture(t);
+  configure();
+  const lock = lockFile(path('data/live/ipc/core/api.sock.lock'), 'socket');
+  try {
+    assert.match(run(['backup'], 1).output, /Cannot lock storage/);
+    assert.match(run(['restore', 'copy', '--commit'], 1).output, /Cannot lock storage/);
+  } finally {
+    lock.close();
+  }
+  assert.match(run(['backup']).output, /Verified private backup/);
+});

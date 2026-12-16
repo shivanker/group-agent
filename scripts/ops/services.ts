@@ -13,6 +13,7 @@ import {
 } from './compose.ts';
 import { checkPrivate, type Mode, readiness } from './config.ts';
 import { backup } from './snapshots.ts';
+import { withServiceLocks } from './lock.ts';
 import { importChat } from './work.ts';
 
 const session = 'data/live/adapter/whatsapp/state.sqlite';
@@ -102,18 +103,21 @@ function paired(group: string) {
   }
 }
 
-export function requireStopped(mode: Mode) {
+export function offline<T>(mode: Mode, action: () => T): T {
   if (containers(mode).length || storageMounted(mode))
     throw new OperatorError(
       'Stop this project first with ./agent ' +
         (mode === 'demo' ? '--demo ' : '') +
         'stop and close any one-off tools.',
     );
+  return withServiceLocks(mode, action);
 }
 
 export function snapshot(mode: Mode, path?: string) {
-  requireStopped(mode);
-  console.info('Verified private backup', backup(mode, path));
+  console.info(
+    'Verified private backup',
+    offline(mode, () => backup(mode, path)),
+  );
   console.info('Includes credentials. Protect it and keep a separate off-host copy.');
 }
 

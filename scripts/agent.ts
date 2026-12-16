@@ -9,7 +9,7 @@ import { acquire, checkRestore } from './ops/lock.ts';
 import {
   doctor,
   requireReady,
-  requireStopped,
+  offline,
   services,
   snapshot,
   status,
@@ -37,8 +37,9 @@ async function run(input: Invocation) {
     case 'backup':
       return snapshot(mode, argument);
     case 'restore': {
-      if (values.commit) requireStopped(mode);
-      const result = restore(mode, argument!, !!values.commit);
+      const result = values.commit
+        ? offline(mode, () => restore(mode, argument!, true))
+        : restore(mode, argument!, false);
       console.info('Verified', mode, 'backup from', result.created);
       if (result.previous) console.info('Previous private state retained in', result.previous);
       if (mode === 'live')
