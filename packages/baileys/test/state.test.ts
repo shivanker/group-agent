@@ -376,9 +376,11 @@ test('a planned message is accepted once per trace, capped by the hour and quote
   assert.equal(queue.claimPost(trace(1), 'unknown', now), undefined);
   assert.equal(queue.claimPost(trace(2), undefined, now), undefined);
   assert.throws(() => queue.claimPost(trace(0), 'msg', now), InvalidCapability);
-  // A deleted request is no longer quoted. A spent trace stays spent across a restart.
+  // Nothing is posted for a deleted request, and the refusal spends no trace.
   queue.accept(normalize(group, me, deletion({ ...key, fromMe: false }), 'live')!);
-  assert.equal(queue.claimPost(trace(3), 'msg', now), undefined);
+  assert.throws(() => queue.claimPost(trace(3), 'msg', now), InvalidCapability);
+  assert.equal(queue.claimPost(trace(3), undefined, now), undefined);
+  // A spent trace stays spent across a restart.
   db.close();
   db = openState(dir, group);
   queue = messages(db, group);

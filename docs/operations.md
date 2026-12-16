@@ -145,7 +145,7 @@ Members manage tasks in the chat: “what have you got scheduled?” and “canc
 
 - A repeating task runs at most once an hour. A single task can be at most a year ahead. The group can have 20 tasks at a time.
 - Each run is an answer by the smart model with the lookups an answer has, so it costs as much. A repeating check can stay silent when it has nothing to report.
-- A run that fails three times is dropped. If the model could not write a single reminder, the agent posts the task's own wording instead, so the reminder is not lost. A repeating task waits for its next run.
+- A run that cannot be posted, for instance while WhatsApp is disconnected, is retried for about 85 minutes and then dropped. If the model could not write a single reminder in three tries, the agent posts the task's own wording instead, so the reminder is not lost. A repeating task waits for its next run.
 - Runs missed while the core was stopped collapse into one late run. The adapter accepts at most 30 scheduled messages an hour.
 - `./agent jobs` counts runs under the kind `scheduled`. A failure `rpc_403` means the adapter was not restarted with the setting, and `rpc_429` means the hourly limit was reached. Runs cannot be retried by hand.
 - Set `SCHEDULES=false` and restart to stop all runs. The list is kept and resumes when the setting returns. `DIRECT_TAGS_ONLY=true` also switches scheduled tasks off.

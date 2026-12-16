@@ -435,7 +435,7 @@ export async function answer(
           // Only a member's own message plans something. A run cannot plan another.
           if (!zone || run) throw new Error('Unavailable');
           const item =
-            memory.schedules().length + add.length >= maxSchedules
+            memory.schedules().length - cancel.size + add.length >= maxSchedules
               ? `${maxSchedules} tasks are planned already. Cancel one first.`
               : plan(choice, choice.timezone ?? zone, Date.now());
           if (typeof item !== 'string') add.push(item);

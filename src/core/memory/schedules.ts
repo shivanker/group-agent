@@ -52,7 +52,8 @@ export function readSchedule(db: DatabaseSync, id: number): Schedule | undefined
   return row && schedule(row);
 }
 
-// Run inside the transaction that finishes the job. A run that is already claimed still posts.
+// Run inside the transaction that finishes the job. Cancelling also stops a run in progress,
+// unless it is already posting.
 export function saveSchedules(
   db: DatabaseSync,
   job: { id: number; schedule?: Schedule },
@@ -68,7 +69,7 @@ export function saveSchedules(
       "UPDATE schedules SET status='cancelled',next=NULL WHERE id=? AND status='active'",
     ).run(id);
     db.prepare(
-      "UPDATE jobs SET status='cancelled',reason='Schedule cancelled' WHERE schedule=? AND status='queued'",
+      "UPDATE jobs SET status='cancelled',reason='Schedule cancelled' WHERE schedule=? AND status IN ('queued','running')",
     ).run(id);
   }
   if (!changes.add?.length) return;

@@ -100,6 +100,7 @@ function field(text: string, index: number): number[] {
   };
   const values = new Set<number>();
   for (const part of text.split(',')) {
+    if (!/^(\*|\w+(-\w+)?)(\/\d+)?$/.test(part)) throw new Error('Invalid cron value');
     const [range, step = '1'] = part.split('/', 2) as [string, string?];
     if (!/^[1-9]\d?$/.test(step)) throw new Error('Invalid cron step');
     const [from, to] = range.split('-', 2) as [string, string?];

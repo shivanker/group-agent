@@ -124,6 +124,8 @@ test('cron and local times follow the named zone through clock changes', () => {
     '*/0 * * * *',
     '0 9 * mon *',
     'a b c d e',
+    '0 9 * * 1-5-call_me',
+    '0 9 * * */2/x',
   ])
     assert.throws(() => parseCron(bad), bad);
 
@@ -498,11 +500,30 @@ test('a run the model cannot complete still delivers a single reminder and skips
     return post(text, trace, quotedId);
   };
   await g.at(nine(18), say('Digest one'));
+  // It outlasts a longer outage than the three tries other work gets.
+  let time = nine(18);
+  for (const wait of [15_000, 60_000, 240_000]) await g.at((time += wait), say('Still down'));
   down = false;
-  await g.at(nine(18) + 15_000, say('Digest again'));
+  await g.at(time + 960_000, say('Digest again'));
   assert.equal(g.posts.at(-1)!.text, 'Digest again');
   assert.equal(g.posts.length, 2);
-  assert.equal(traces[0], traces[1]);
+  assert.equal(traces.length, 5);
+  assert.equal(new Set(traces).size, 1);
+});
+
+test('cancelling a task stops its run in progress', async (t) => {
+  const g = group(t);
+  await g.ask('@123456789 daily digest', plan({ cron: '0 9 * * *' }), say('Ok.'));
+  t.mock.timers.setTime(nine(17));
+  g.memory.due();
+  const run = g.memory.claim('background')!;
+  assert.equal(run.kind, 'scheduled');
+  await g.ask('@123456789 stop it', '{"action":"cancel_schedule","id":1}', say('Cancelled.'));
+  // The run was waiting for the model. It may neither post nor come back as a retry.
+  assert.ok(!g.memory.current(run));
+  g.memory.fail(run, 'rpc_503', true);
+  assert.equal(await g.at(nine(18)), 0);
+  assert.deepEqual(g.posts, []);
 });
 
 test('planning stays off until the operator enables it', async (t) => {
@@ -537,6 +558,16 @@ test('at most twenty tasks are planned at once', async (t) => {
   await g.ask('@123456789 one more', plan({ after_minutes: 5 }), say('The plan is full.'));
   assert.deepEqual(g.results(), [{ error: '20 tasks are planned already. Cancel one first.' }]);
   assert.equal(g.memory.schedules().length, maxSchedules);
+  // A full plan can still swap one task for another in a single message.
+  await g.ask(
+    '@123456789 swap the first',
+    '{"action":"cancel_schedule","id":1}',
+    plan({ after_minutes: 5 }),
+    say('Swapped.'),
+  );
+  assert.equal(g.results()[1].planned, true);
+  assert.equal(g.memory.schedules().length, maxSchedules);
+  assert.ok(g.memory.schedules().every((item) => item.id !== 1));
 });
 
 test('a core restarted with planning switched off keeps the plan and drops its queued run', (t) => {

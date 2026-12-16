@@ -324,7 +324,8 @@ export class Memory extends MemoryReader {
 
   fail(job: Job, reason: string, retry: boolean): void {
     if (!this.current(job)) return;
-    const again = retry && job.attempts < maxAttempts;
+    // A planned message waits out a longer outage, about 85 minutes, rather than get lost.
+    const again = retry && job.attempts < (job.kind === 'scheduled' ? 6 : maxAttempts);
     // Allow time for an offline service or a rate-limited background job to
     // recover. Keep the interactive model retry short while chat is online.
     const delay = job.kind === 'reply' && reason !== 'rpc_503' ? 1000 : 15_000;

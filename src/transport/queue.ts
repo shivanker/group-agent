@@ -284,7 +284,7 @@ export function messages<Media>(db: DatabaseSync, groupId: string) {
     },
     // A planned message answers no tag, so no reply handle bounds it. Commit its trace before
     // any send so that it is accepted once, and limit how many the group gets in an hour.
-    // Returns the message to quote, if this group still has it.
+    // Returns the message to quote, if this adapter knows it. A deleted one refuses the post.
     claimPost(trace: string, quotedId?: string, now = Date.now()) {
       return transaction(db, () => {
         db.prepare('DELETE FROM posts WHERE timestamp<?').run(now - 30 * 24 * 3600_000);
@@ -298,8 +298,10 @@ export function messages<Media>(db: DatabaseSync, groupId: string) {
           .get(now - 3600_000);
         if (Number(recent?.n) > postsPerHour) throw new Throttled('Too many planned messages');
         const row = db
-          .prepare("SELECT id,participant FROM current WHERE id=? AND kind!='delete'")
+          .prepare('SELECT id,kind,participant FROM current WHERE id=?')
           .get(quotedId ?? null);
+        // The core cancels the task when it hears of the deletion. This covers the time before.
+        if (row?.kind === 'delete') throw new InvalidCapability('Request deleted');
         return row?.participant
           ? { id: String(row.id), participant: String(row.participant) }
           : undefined;
