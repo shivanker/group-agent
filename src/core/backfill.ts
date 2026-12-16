@@ -1,5 +1,6 @@
 // Parses a WhatsApp "Export chat" text file (_chat.txt) into import events.
-// Pure and offline: no media, no network, no notes, and imported mentions never qualify as tags.
+// Pure and offline: no network, no notes, and imported mentions never qualify as tags. Media is
+// only named here. The importer decides which of the named files to attach.
 import { createHmac } from 'node:crypto';
 import { id, type ChatEvent } from '../shared/event.ts';
 
@@ -9,6 +10,8 @@ export interface ExportOptions {
   dayFirst: boolean;
   /** Fixed offset of the exporting phone's clock, in minutes east of UTC. DST is not applied. */
   offsetMinutes: number;
+  /** Keep messages that consist only of exported media files. The default drops them. */
+  media?: boolean;
 }
 
 export interface ExportResult {
@@ -17,7 +20,14 @@ export interface ExportResult {
   skipped: number;
   /** Line numbers and counts only, never chat content. */
   warnings: string[];
+  /** Names of the media files each message refers to, by event ID. Untrusted file names. */
+  files: Map<string, string[]>;
+  /** The display name the export shows for each pseudonymous sender ID. */
+  names: Map<string, string>;
 }
+
+/** Largest exported media file an import attaches. It must fit the core's 64 MiB scratch space. */
+export const maxImportMedia = 56 * 1024 * 1024;
 
 export function validOffset(minutes: number) {
   return Number.isInteger(minutes) && minutes >= -720 && minutes <= 840;
@@ -46,10 +56,11 @@ const pending = /^‎?Waiting for this message\. This may take a while\.?$/;
 // Media lines in English exports, plus any whole-line <placeholder> such as localized "<Media omitted>".
 const media = [
   /^<[^<>\n]{1,64}>$/,
-  /^<attached: [^<>\n]+>$/,
-  /^\S.* \(file attached\)$/,
   /^(?:.* )?(?:image|video|audio|sticker|GIF|document|Contact card) omitted$/,
 ];
+// iOS writes "caption <attached: file>" on one line. Android puts the caption on the next line.
+const iosFile = /\u200e?<attached: ([^<>\n]+)>/g;
+const androidFile = /^(\S.*) \(file attached\)$/;
 // English system notices whose user-chosen text can contain ": ".
 const systemSender =
   /\b(?:changed the subject|changed this group's|changed the group|created group)\b/;
@@ -126,20 +137,29 @@ function timestamp(
   return utc >= 0 ? utc : undefined;
 }
 
-/** Turns the first lines of a message into its text, or undefined when it is not a user message. */
-function messageText(lines: string[]): string | undefined {
+/** Turns the lines of a message into its text and media file names, or undefined for a notice. */
+function messageContent(lines: string[]): { text: string; files: string[] } | undefined {
   const [first = '', ...rest] = lines;
-  const head = first.replace(/^‎/, '');
+  const head = first.replace(/^\u200e/, '');
+  const joined = lines.join('\n');
+  const attached = [...joined.matchAll(iosFile)].map((match) => match[1]!);
+  if (attached.length) {
+    // What is left is a caption, or the file title and page count WhatsApp writes for documents.
+    const text = joined.replace(iosFile, '').replace(editedMarker, '').replace(bidiChars, '');
+    return { text: text.trim(), files: attached };
+  }
+  const file = androidFile.exec(head);
+  if (file) return { text: rest.join('\n').replace(editedMarker, '').trim(), files: [file[1]!] };
   if (media.some((pattern) => pattern.test(head))) {
-    // Keep a caption written after the media line; drop the media itself.
+    // The export was made without media. Keep a caption written after the placeholder.
     const caption = rest.join('\n').replace(editedMarker, '');
-    return caption.trim() ? caption : undefined;
+    return caption.trim() ? { text: caption, files: [] } : undefined;
   }
   // iOS marks notices it writes into a sender's slot with a leading left-to-right mark.
-  if (first.startsWith('‎')) return undefined;
-  const text = lines.join('\n').replace(editedMarker, '');
+  if (first.startsWith('\u200e')) return undefined;
+  const text = joined.replace(editedMarker, '');
   if (deleted.test(text) || pending.test(text) || !text.trim()) return undefined;
-  return text;
+  return { text, files: [] };
 }
 
 /**
@@ -185,6 +205,8 @@ export function parseExport(text: string, options: ExportOptions): ExportResult 
   const format = entries[0]?.format;
 
   const events: ChatEvent[] = [];
+  const files = new Map<string, string[]>();
+  const names = new Map<string, string>();
   const occurrences = new Map<string, number>();
   let last = -Infinity;
   for (const entry of entries) {
@@ -207,8 +229,10 @@ export function parseExport(text: string, options: ExportOptions): ExportResult 
       continue;
     }
     const sender = normalizeName(body.slice(0, colon));
-    const content = messageText([body.slice(colon + 2), ...entry.rest]);
-    if (!sender || content === undefined) {
+    const parsed = messageContent([body.slice(colon + 2), ...entry.rest]);
+    const attached = parsed?.files ?? [];
+    const content = parsed?.text ?? '';
+    if (!sender || !parsed || (!content && !(options.media && attached.length))) {
       skipped++;
       continue;
     }
@@ -222,11 +246,14 @@ export function parseExport(text: string, options: ExportOptions): ExportResult 
 
     const senderId = `wa-import-user-${digest(groupId, 'sender', sender)}`;
     // Identical repeats from one sender in one minute stay distinct by their order in the file.
-    const key = JSON.stringify([time, senderId, content]);
+    // File names keep media without a caption distinct. Text-only messages keep their old IDs.
+    const key = JSON.stringify([time, senderId, content, ...attached]);
     const occurrence = occurrences.get(key) ?? 0;
     occurrences.set(key, occurrence + 1);
     if (occurrence > 0) issues.add('Kept a repeat of an identical earlier message', entry.line);
-    const messageId = `wa-import-${digest(groupId, 'message', time, senderId, content, occurrence)}`;
+    const messageId = `wa-import-${digest(groupId, 'message', time, senderId, content, occurrence, ...attached)}`;
+    names.set(senderId, sender);
+    if (attached.length) files.set(`${messageId}-message`, attached);
     events.push({
       eventId: `${messageId}-message`,
       groupId,
@@ -257,5 +284,5 @@ export function parseExport(text: string, options: ExportOptions): ExportResult 
       `Day and month order is not confirmed by any of ${ambiguousOrder} dates; using dayFirst=${dayFirst}`,
     );
   }
-  return { events, skipped, warnings: issues.render() };
+  return { events, skipped, warnings: issues.render(), files, names };
 }

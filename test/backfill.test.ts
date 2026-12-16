@@ -233,5 +233,48 @@ test('rejects invalid options', () => {
   assert.throws(() => parse({ groupId: 'has space' }));
   assert.throws(() => parse({ offsetMinutes: 30.5 }), RangeError);
   assert.throws(() => parse({ offsetMinutes: 900 }), RangeError);
-  assert.deepEqual(parse({}), { events: [], skipped: 0, warnings: [] });
+  assert.deepEqual(parse({}), {
+    events: [],
+    skipped: 0,
+    warnings: [],
+    files: new Map(),
+    names: new Map(),
+  });
+});
+
+test('names media files and senders, and keeps media without a caption only when asked', () => {
+  const parse = (text: string, dayFirst: boolean, media: boolean) =>
+    parseExport(text, { groupId, dayFirst, offsetMinutes: 0, media });
+  const ios = [
+    `[31/12/2023, 21:06:30] Bob: ${lrm}<attached: 00000012-PHOTO-2023-12-31-21-06-30.jpg>`,
+    `[31/12/2023, 21:07:00] Bob: Door sign ${lrm}<attached: 00000013-PHOTO-2023-12-31-21-07-00.jpg>`,
+    `[31/12/2023, 21:08:00] Alice Example: Plan.pdf • ${lrm}2 pages ${lrm}<attached: 00000014-Plan.pdf>`,
+    `[31/12/2023, 21:09:00] Alice Example: ${lrm}<attached: 00000015-AUDIO-2023-12-31-21-09-00.opus>`,
+  ].join('\n');
+  const kept = parse(ios, true, true);
+  assert.deepEqual(
+    kept.events.map((event) => [event.text, kept.files.get(event.eventId)]),
+    [
+      ['', ['00000012-PHOTO-2023-12-31-21-06-30.jpg']],
+      ['Door sign', ['00000013-PHOTO-2023-12-31-21-07-00.jpg']],
+      ['Plan.pdf • 2 pages', ['00000014-Plan.pdf']],
+      ['', ['00000015-AUDIO-2023-12-31-21-09-00.opus']],
+    ],
+  );
+  assert.deepEqual([...kept.names.values()], ['Bob', 'Alice Example']);
+  assert.ok(kept.events.every((event) => !event.attachments.length && !('senderName' in event)));
+  assert.equal(new Set(kept.events.map((event) => event.messageId)).size, 4);
+
+  const text = parse(ios, true, false);
+  assert.deepEqual(
+    text.events.map((event) => event.text),
+    ['Door sign', 'Plan.pdf • 2 pages'],
+  );
+  assert.equal(text.skipped, 2);
+  // A caption has the same ID with or without media, so a rerun cannot import it twice.
+  assert.equal(text.events[0]!.messageId, kept.events[1]!.messageId);
+
+  const android = parse(android12h, false, true);
+  const photo = android.events.find((event) => event.text === 'Revised schedule')!;
+  assert.deepEqual(android.files.get(photo.eventId), ['IMG-20231231-WA0001.jpg']);
 });
