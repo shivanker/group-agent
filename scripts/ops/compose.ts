@@ -1,7 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
+import { resolve } from 'node:path';
 import { OperatorError, type Invocation } from './args.ts';
+import { persistent, ipc } from './layout.ts';
 
 type Mode = Invocation['mode'];
 export const baseServices = ['gate', 'core', 'viewer'];
@@ -74,6 +76,17 @@ export function containers(mode: Mode): Container[] {
         return { service, state, status, oneOff: oneOff === 'True' };
       })
     : [];
+}
+
+// A manually renamed Compose project can still own the same bind mounts.
+export function storageMounted(mode: Mode) {
+  const paths = ['', ...persistent, ...ipc].map((dir) => resolve('data', mode, dir));
+  return !!inspect([
+    'ps',
+    '--all',
+    '--quiet',
+    ...paths.flatMap((path) => ['--filter', 'volume=' + path]),
+  ]);
 }
 
 export function compose(

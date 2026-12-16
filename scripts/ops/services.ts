@@ -1,7 +1,14 @@
 import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { type Invocation, OperatorError } from './args.ts';
-import { baseServices, checkEngine, compose, containers, type Container } from './compose.ts';
+import {
+  baseServices,
+  checkEngine,
+  compose,
+  containers,
+  storageMounted,
+  type Container,
+} from './compose.ts';
 import { checkPrivate, type Mode, readiness } from './config.ts';
 import { backup } from './snapshots.ts';
 import { importChat } from './work.ts';
@@ -97,7 +104,7 @@ function paired(group: string) {
 }
 
 export function requireStopped(mode: Mode) {
-  if (containers(mode).length)
+  if (containers(mode).length || storageMounted(mode))
     throw new OperatorError(
       'Stop this project first with ./agent ' +
         (mode === 'demo' ? '--demo ' : '') +

@@ -49,6 +49,7 @@ function fixture(t: TestContext) {
 const fs = require('node:fs');
 const args=process.argv.slice(2);
 if(args[0]==='ps'){
+  if(args.some(a=>a.startsWith('volume='))&&fs.existsSync('mounted'))console.log('other-project');
   for(const service of JSON.parse(fs.readFileSync('running','utf8'))) console.log(JSON.stringify([process.cwd(),service,'running','Up (healthy)',service==='pair'?'True':'False']));
 } else if(args[0]==='info')console.log('[]');
 else if (args[0]==='compose') {
@@ -241,5 +242,18 @@ test(
     assert(existsSync(join(dir, 'state.sqlite-journal')));
     assert.equal(run(['start']).calls[0]?.at(-1), 'whatsapp');
     assert(!existsSync(join(dir, 'state.sqlite-journal')));
+  },
+);
+
+test(
+  'offline operations reject storage still mounted by a differently named Docker project',
+  { skip },
+  (t) => {
+    const { path, run, configure } = fixture(t);
+    configure();
+    writeFileSync(path('mounted'), '');
+    assert.match(run(['backup'], 1).output, /Stop this project/);
+    assert.match(run(['restore', 'some-copy', '--commit'], 1).output, /Stop this project/);
+    assert(!existsSync(path('private/backups')));
   },
 );
