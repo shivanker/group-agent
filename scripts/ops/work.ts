@@ -1,4 +1,5 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Memory } from '../../src/core/memory/index.ts';
 import { operatorToken } from '../../src/shared/operator.ts';
 import { callLocal, RpcError } from '../../src/shared/rpc.ts';
@@ -88,7 +89,18 @@ function openExport(path: string) {
 }
 
 export function importChat({ mode, values, argument }: Invocation, config: Record<string, string>) {
-  const input = argument && argument !== '-' ? openExport(argument) : undefined;
+  // An extracted export folder holds _chat.txt next to its media. Mount it read-only for the tool.
+  const folder =
+    argument && argument !== '-' && statSync(argument, { throwIfNoEntry: false })?.isDirectory()
+      ? argument
+      : undefined;
+  if (folder && !/^\/[^:\n]*$/.test(folder))
+    throw new OperatorError('Use an export folder whose path has no colon or line break.');
+  const input = folder
+    ? openExport(join(folder, '_chat.txt'))
+    : argument && argument !== '-'
+      ? openExport(argument)
+      : undefined;
   if (input === undefined && process.stdin.isTTY)
     throw new OperatorError('Give an export file or redirect its contents on stdin.');
   try {
@@ -102,7 +114,10 @@ export function importChat({ mode, values, argument }: Invocation, config: Recor
         '--rm',
         '--no-deps',
         '-T',
+        ...(folder ? ['--volume', folder + ':/export:ro'] : []),
         'import',
+        ...(folder ? ['--media=/export'] : []),
+        ...(values.names ? ['--names'] : []),
         '--offset-minutes=' + (values['offset-minutes'] ?? '0'),
         ...(values['month-first'] ? ['--month-first'] : []),
         ...(values['include-overlaps'] ? ['--include-overlaps'] : []),

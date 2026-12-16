@@ -12,7 +12,7 @@ const commands = {
   pair: 'Link WhatsApp in a private terminal, with the adapter stopped',
   doctor: 'Check local configuration, Docker and service health without provider calls',
   viewer: 'Print local and configured private viewer URLs',
-  import: 'Preview a UTF-8 export from a file or stdin. --commit writes it',
+  import: 'Preview a UTF-8 export from a file, export folder or stdin. --commit writes it',
   jobs: 'Count current jobs by kind and status without printing chat data',
   'retry-failed': 'Preview failed background work. --commit requeues it, never replies',
   backup: 'Snapshot stopped services into a new private directory',
@@ -29,12 +29,13 @@ const options = {
   'offset-minutes': { type: 'string' },
   'month-first': { type: 'boolean' },
   'include-overlaps': { type: 'boolean' },
+  names: { type: 'boolean' },
   kind: { type: 'string' },
 } as const;
 const allowed: Partial<Record<Command, (keyof typeof options)[]>> = {
   start: ['core-only'],
   logs: ['follow', 'tail'],
-  import: ['commit', 'month-first', 'include-overlaps', 'offset-minutes'],
+  import: ['commit', 'month-first', 'include-overlaps', 'offset-minutes', 'names'],
   restore: ['commit'],
   'retry-failed': ['commit', 'kind'],
 };
@@ -50,7 +51,7 @@ ${Object.entries(commands)
   start [--core-only]
   restart [SERVICE]
   logs [SERVICE] [-f|--follow] [--tail N]
-  import [FILE] [--offset-minutes=N] [--month-first] [--include-overlaps] [--commit]
+  import [FILE|FOLDER] [--offset-minutes=N] [--month-first] [--include-overlaps] [--names] [--commit]
   retry-failed [--kind attachment|links|embed|consolidate] [--commit]
   backup [NEW_DIRECTORY]
   restore DIRECTORY [--commit]

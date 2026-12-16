@@ -243,6 +243,31 @@ test(
     assert.equal(run(['import', '--commit'], 0, 'second').calls[0]!.at(-1), '--commit');
     assert.equal(readFileSync(path('received'), 'utf8'), 'second');
     assert.equal(run(['import', 'missing-PRIVATE_EXPORT'], 1).calls.length, 0);
+    // An export folder is mounted read-only. Its chat text still arrives on stdin.
+    const folder = join(root, 'export folder');
+    mkdirSync(folder);
+    writeFileSync(join(folder, '_chat.txt'), 'FOLDER_EXPORT');
+    const mounted = run(['import', folder, '--names', '--commit']).calls[0]!;
+    assert.deepEqual(
+      mounted.slice(-10),
+      [
+        'run',
+        '--rm',
+        '--no-deps',
+        '-T',
+        '--volume',
+        folder + ':/export:ro',
+        'import',
+        '--media=/export',
+        '--names',
+        '--offset-minutes=0',
+      ]
+        .concat('--commit')
+        .slice(-10),
+    );
+    assert.equal(readFileSync(path('received'), 'utf8'), 'FOLDER_EXPORT');
+    mkdirSync(join(root, 'empty'));
+    assert.equal(run(['import', join(root, 'empty')], 1).calls.length, 0);
   },
 );
 
