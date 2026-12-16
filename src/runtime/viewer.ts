@@ -6,7 +6,10 @@ if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Inv
 const viewer = createViewer('/audit/requests.sqlite', {
   bridgePeer: gateway,
   serveOrigin: process.env.VIEWER_SERVE_ORIGIN,
-  playground: process.env.PLAYGROUND_ONLY === 'true',
+  playground:
+    process.env.MODE === 'demo'
+      ? process.env.DEMO_PLAYGROUND_SERVE === 'true'
+      : process.env.PLAYGROUND_ONLY === 'true',
   demo: process.env.MODE === 'demo',
 });
 viewer.listen(port, '0.0.0.0', () => console.info('Request viewer ready on loopback port', port));

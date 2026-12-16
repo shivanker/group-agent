@@ -70,7 +70,7 @@ async function start() {
   try {
     const meta = await request('/api/meta');
     demo = meta.demo === true;
-    byId('viewer').href = 'http://127.0.0.1:' + Number(meta.viewerPort) + '/';
+    byId('viewer').href = meta.viewerOrigin || 'http://127.0.0.1:' + Number(meta.viewerPort) + '/';
     byId('viewer').hidden = false;
     byId('mode').textContent = demo ? 'Offline demo' : meta.context;
     byId('mode').classList.toggle('live', !demo);

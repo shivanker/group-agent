@@ -41,7 +41,7 @@ The foreground command starts only the preview gate, audit viewer and isolated p
 
 The checkbox authorizes **one draft**, including any retries the answer loop makes internally. The selected smart or quick role answers. File descriptions still use the configured quick role, with speech and embedding providers as configured. A provider can receive excerpts of recent messages, notes, quotes, matches, file contents and the question. Closing the page cannot recall a request already sent. The gate stores redacted request metadata under **Playground** in the audit viewer. Cost is unavailable because the gate does not report billing. Use provider-side spending limits.
 
-Both modes use fixed snapshots. Later changes and deletions are invisible until a new session. Drafts bypass standing instruction writes, page reads, web search, delivery and final adapter checks. Treat them as previews. The playground accepts only its exact local address. Tailscale Serve access to the viewer does not extend to the playground. For a private SSH connection, forward the viewer and corresponding playground port to the same loopback ports on your machine.
+Both modes use fixed snapshots. Later changes and deletions are invisible until a new session. Drafts bypass standing instruction writes, page reads, web search, delivery and final adapter checks. Treat them as previews. Real-model sessions accept only the exact local address. The offline demo has a separate [private Serve option](#private-viewer-access). For a private SSH connection, forward the viewer and corresponding playground port to the same loopback ports on your machine.
 
 ## Prepare a live deployment
 
@@ -121,6 +121,8 @@ Reruns with identical text and date settings deduplicate by stable IDs. Similar 
 The default listener is published only on `127.0.0.1`. For remote use, [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) can proxy an HTTPS port to that loopback address. Anyone allowed to reach this port by your tailnet policy can read the audit. Keep it off public Funnel routes.
 
 For the demo, inspect `tailscale serve status` and choose an unused HTTPS port. In `.env.demo` set `VIEWER_SERVE_ORIGIN=https://machine.example.ts.net:4663`, substituting the exact machine DNS name and port. Omit the trailing slash and omit the port when using HTTPS on 443. Only that origin is accepted alongside loopback. The listener ignores forwarded host headers.
+
+To also serve the **offline playground**, reserve HTTPS port 4665 on the same machine. Set `DEMO_PLAYGROUND_SERVE=true` in `.env.demo` alongside the viewer origin, rerun `npm run demo`, then run `tailscale serve --bg --https=4665 http://127.0.0.1:4665`. Anyone your tailnet policy admits on that port can submit synthetic drafts and upload files. The viewer links to the playground and back over HTTPS. To withdraw the route, run `tailscale serve --https=4665 off`, disable the setting and rerun the demo. Never publish the private model port.
 
 ```sh
 ./agent --demo restart viewer

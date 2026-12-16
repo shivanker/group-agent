@@ -39,7 +39,25 @@ async function parse(req: IncomingMessage) {
   return { ...result.data, files };
 }
 
-export function createPlayground(options: Options, port: number, bridgePeer?: string) {
+export function createPlayground(
+  options: Options,
+  port: number,
+  bridgePeer?: string,
+  demoViewerOrigin?: string,
+) {
+  // The real-context worker is Unix-socket only. Never accept a Serve host there.
+  const serve = demoViewerOrigin ? new URL(demoViewerOrigin) : undefined;
+  if (serve) {
+    if (
+      options.live ||
+      serve.protocol !== 'https:' ||
+      serve.origin !== demoViewerOrigin ||
+      !/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(serve.hostname) ||
+      serve.port === '4665'
+    )
+      throw new Error('Expected a distinct demo viewer Serve origin');
+    serve.port = '4665';
+  }
   const app = playground(options);
   const assets = new Map<string, { type: string; body: Buffer }>();
   for (const [name, type] of Object.entries({
@@ -80,11 +98,16 @@ export function createPlayground(options: Options, port: number, bridgePeer?: st
       const { host, origin } = req.headers;
       const site = req.headers['sec-fetch-site'];
       const peer = req.socket.remoteAddress;
-      if ((peer && peer !== '127.0.0.1' && peer !== bridgePeer) || host !== '127.0.0.1:' + expected)
+      const viaServe = serve && host === serve.host;
+      const expectedOrigin = viaServe ? serve.origin : 'http://' + host;
+      if (
+        (peer && peer !== '127.0.0.1' && peer !== bridgePeer) ||
+        (!viaServe && host !== '127.0.0.1:' + expected)
+      )
         return deny(403, 'Open the playground at 127.0.0.1:' + expected + ' on this machine.');
       const asset = assets.get(req.url ?? '');
       if (
-        (origin && origin !== 'http://' + host) ||
+        (origin && origin !== expectedOrigin) ||
         (site &&
           site !== 'same-origin' &&
           site !== 'none' &&
@@ -95,10 +118,11 @@ export function createPlayground(options: Options, port: number, bridgePeer?: st
         res.writeHead(200, { 'Content-Type': asset.type + '; charset=utf-8' }).end(asset.body);
         return;
       }
-      if (req.method === 'GET' && req.url === '/api/meta') return json(200, app.meta);
+      if (req.method === 'GET' && req.url === '/api/meta')
+        return json(200, viaServe ? { ...app.meta, viewerOrigin: demoViewerOrigin } : app.meta);
       if (req.method !== 'POST' || !['/api/messages', '/api/draft'].includes(req.url ?? ''))
         return deny(404, 'Unknown request.');
-      if (origin !== 'http://' + host) return deny(403, 'Open the local playground first.');
+      if (origin !== expectedOrigin) return deny(403, 'Open the local playground first.');
       if (
         options.live &&
         !authorized('Bearer ' + req.headers['x-playground-key'], options.live.key)

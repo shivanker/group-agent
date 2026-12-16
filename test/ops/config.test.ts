@@ -75,6 +75,10 @@ test('a prepared demo is ready and passes on only known settings', { skip }, (t)
   assert.equal(config.NODE_OPTIONS, undefined);
   assert.equal(config.VIEWER_SERVE_ORIGIN, 'https://box.tail1.ts.net:4663');
   assert.deepEqual(check(), []);
+  env({ DEMO_PLAYGROUND_SERVE: 'true', VIEWER_SERVE_ORIGIN: 'https://box.tail1.ts.net:4663' });
+  assert.equal(readConfig('demo').DEMO_PLAYGROUND_SERVE, 'true');
+  env({ DEMO_PLAYGROUND_SERVE: 'true' });
+  assert.throws(() => readConfig('demo'), /DEMO_PLAYGROUND_SERVE/);
   env({ WHATSAPP_TRANSPORT: 'gowa' });
   assert.throws(() => readConfig('demo'), /GOWA is live only/);
 });
@@ -82,6 +86,10 @@ test('a prepared demo is ready and passes on only known settings', { skip }, (t)
 test('setup errors are rejected without echoing values', { skip }, (t) => {
   const { env } = fixture(t, 'live');
   const cases: [Record<string, string | undefined>, RegExp][] = [
+    [
+      { DEMO_PLAYGROUND_SERVE: 'true', VIEWER_SERVE_ORIGIN: 'https://box.tail1.ts.net:4663' },
+      /DEMO_PLAYGROUND_SERVE/,
+    ],
     [{ MODE: undefined }, /set MODE=live/],
     [{ MODE: 'demo' }, /set MODE=live/],
     [{ GATE_NETWORK: 'host' }, /set GATE_NETWORK=bridge/],

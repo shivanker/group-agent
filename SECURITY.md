@@ -24,7 +24,7 @@ The [model loop](src/core/answer.ts) can search group memory, look up notes, req
 
 ## Playground isolation
 
-The [playground](docs/operations.md#private-playground) is separate from the audit viewer. The viewer only links to it on local HTTP and keeps its read-only audit mount and inbound-only filter. The demo uses that same filter on a separate loopback-published bridge and has no service credentials or persistent volumes.
+The [playground](docs/operations.md#private-playground) is separate from the audit viewer. The viewer keeps its read-only audit mount and inbound-only filter. The offline demo optionally accepts one Tailscale Serve origin on the viewer’s hostname at HTTPS port 4665. Tailnet access to that port permits uploads and synthetic drafts. Real-model sessions remain loopback-only. The demo uses that same filter on a separate loopback-published bridge and has no service credentials or persistent volumes.
 
 In a private session the CLI forwards loopback TCP to a dedicated Unix socket. The worker has no network, adapter socket, WhatsApp session, provider key, core RPC token or write access to group storage. It sees only a read-only memory database or a temporary projection of the stopped GOWA intake queue. The question is a virtual passage without a reply handle. Only the configured model roles are available through a separate instance of the gate with a fresh socket secret, temporary source ledger, no adapter listener and disabled web tools. Gate audit retention still applies.
 

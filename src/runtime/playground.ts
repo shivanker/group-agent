@@ -6,14 +6,17 @@ import { createPlayground } from '../playground/server.ts';
 import { remoteGate } from '../shared/gateway.ts';
 import { resolvePresets } from '../shared/presets.ts';
 import { listenLocal } from '../shared/rpc.ts';
-import { demo, endpoint, group, onShutdown, run } from './common.ts';
+import { demo, endpoint, flag, group, onShutdown, run } from './common.ts';
 
 run(async () => {
   const viewerPort = z.coerce.number().int().min(1024).max(65535).parse(process.env.VIEWER_PORT);
   if (demo) {
     const { gateway } = await import('./bridge.ts');
     const reader = temporaryIndex('/tmp/sample', group);
-    const server = createPlayground({ group, reader, viewerPort }, 4665, gateway);
+    const viewerOrigin = flag('DEMO_PLAYGROUND_SERVE')
+      ? process.env.VIEWER_SERVE_ORIGIN
+      : undefined;
+    const server = createPlayground({ group, reader, viewerPort }, 4665, gateway, viewerOrigin);
     server.listen(4665, '0.0.0.0');
     onShutdown(() => {
       server.close();

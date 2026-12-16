@@ -882,9 +882,10 @@ async function loadMeta() {
     return;
   }
   ui.demo.hidden = !meta.demo;
-  if (location.protocol === 'http:' && (meta.demo || meta.playground)) {
+  const local = location.protocol === 'http:';
+  if (local ? meta.demo || meta.playground : meta.demo && meta.playground) {
     const link = new URL('/', location.origin);
-    link.hostname = '127.0.0.1';
+    if (local) link.hostname = '127.0.0.1';
     link.port = meta.demo ? '4665' : '4666';
     $('playground').href = link.href;
     $('playground').hidden = false;

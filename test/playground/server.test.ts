@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -9,10 +10,15 @@ import { createPlayground } from '../../src/playground/server.ts';
 import { resolvePresets } from '../../src/shared/presets.ts';
 import type { Options } from '../../src/playground/draft.ts';
 
-async function setup(t: TestContext, live?: Options['live']) {
+async function setup(t: TestContext, live?: Options['live'], viewerOrigin?: string) {
   const dir = mkdtempSync(join(tmpdir(), 'preview-'));
   const reader = temporaryIndex(dir, 'sample');
-  const server = createPlayground({ reader, group: 'sample', viewerPort: 4663, live }, 0);
+  const server = createPlayground(
+    { reader, group: 'sample', viewerPort: 4663, live },
+    0,
+    undefined,
+    viewerOrigin,
+  );
   t.after(() => {
     server.close();
     reader.close();
@@ -158,4 +164,52 @@ test('malformed, duplicate and excessive uploads fail without echoing input', as
   const duplicates = form();
   duplicates.append('model', 'smart');
   assert.equal((await post('draft', duplicates)).status, 400);
+});
+
+test('only the opt-in offline demo accepts the exact Serve host and POST origin', async (t) => {
+  const viewer = 'https://box.test.ts.net:4663';
+  const host = 'box.test.ts.net:4665';
+  const origin = 'https://' + host;
+  const { base, reader } = await setup(t, undefined, viewer);
+  const local = await setup(t);
+  function post(url: string, host: string, origin: string) {
+    return new Promise((resolve, reject) => {
+      request(
+        url + '/api/messages',
+        { method: 'POST', headers: { host, origin, 'content-type': 'application/json' } },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode);
+        },
+      )
+        .on('error', reject)
+        .end('{"query":""}');
+    });
+  }
+  assert.equal(await post(base, host, origin), 200);
+  assert.equal(await post(local.base, host, origin), 403);
+  assert.equal(await post(base, host, viewer), 403);
+  assert.equal(await post(base, host, base), 403);
+  assert.equal(await post(base, 'other.test.ts.net:4665', 'https://other.test.ts.net:4665'), 403);
+  assert.throws(
+    () =>
+      createPlayground(
+        {
+          reader,
+          group: 'sample',
+          viewerPort: 4663,
+          live: {
+            key: 'a'.repeat(32),
+            presets: resolvePresets({}),
+            models: () => {
+              throw new Error('unexpected');
+            },
+          },
+        },
+        4666,
+        undefined,
+        viewer,
+      ),
+    /distinct demo/,
+  );
 });
