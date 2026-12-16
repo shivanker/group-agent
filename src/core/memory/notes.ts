@@ -14,17 +14,25 @@ const noteSchema = z.strictObject({
   status: z.enum(['proposed', 'confirmed', 'superseded']),
 });
 export type Note = z.infer<typeof noteSchema>;
+/** A stored note with the time its newest source message was written. */
+export type DatedNote = Note & { time: number };
 
-export function readNotes(db: DatabaseSync): Note[] {
+export function readNotes(db: DatabaseSync): DatedNote[] {
   return db
-    .prepare('SELECT category,title,text,status,sources FROM notes ORDER BY id DESC')
+    .prepare(
+      `SELECT category,title,text,status,sources,
+        (SELECT max(e.timestamp) FROM citations c JOIN events e ON e.id=c.source WHERE c.note=n.id)
+          AS time
+      FROM notes n ORDER BY id DESC`,
+    )
     .all()
-    .map(({ category, title, text, status, sources }) => ({
+    .map(({ category, title, text, status, sources, time }) => ({
       category: category as Note['category'],
       title: String(title),
       text: String(text),
       status: status as Note['status'],
       sourceIds: JSON.parse(String(sources)),
+      time: Number(time),
     }));
 }
 

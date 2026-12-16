@@ -54,7 +54,7 @@ These pairing instructions use the default Baileys transport. For an existing GO
 | `TIMEZONE`                            | `UTC`                    | The IANA time zone, such as `Europe/Berlin`, in which the agent reads and states scheduled times.                                                                           |
 | `GITHUB_REPOS`                        | blank                    | Let an answer read these repositories. See [GitHub lookups](#github-lookups).                                                                                               |
 
-To use just Anthropic, set both providers to `anthropic` and turn both OpenAI-only operations off. Use provider-side spending limits. In particular, a large import can generate one embedding per message, a smart consolidation every 20 originals and optional reads for every approved link. Disconnects or crashes can repeat billed calls.
+To use just Anthropic, set both providers to `anthropic` and turn both OpenAI-only operations off. Use provider-side spending limits. In particular, a large import can generate one embedding per message, a smart consolidation every 20 originals and optional reads for every approved link. Disconnects or crashes can repeat billed calls. An answer embeds its question once and makes up to five smart-model calls, eight with GitHub lookups. Each call carries everything looked up so far, so a question about a long period costs more than one about today.
 
 ## Start, pair and verify
 
@@ -108,6 +108,8 @@ To include media and sender names, extract the archive and give the folder that 
 ```
 
 The folder is mounted read-only into the import tool. Voice notes and other audio, images, videos and PDFs named in the text are attached to their messages and processed like live media. Other file types are skipped, as is any file over 56 MiB, and the preview counts them in a warning. The core holds each file under `data/<mode>/core/import-media/` only until its text is stored. A file whose processing failed stays there for `./agent retry-failed`. Import media in the first pass: a message that was already imported as text is a duplicate afterwards and does not gain its attachments.
+
+An export carries no message IDs, so a reply that quotes an imported message cannot be matched to it. The model is told that the quoted message is missing. It looks for the message from the member's words or asks which one is meant. To ask about an old file itself, send it to the group again and reply to that message.
 
 `--names` stores the display name the export shows for each sender, in a table apart from the messages, and models then see that name instead of an internal label. A sender shown as a phone number gets no name. When an imported message repeats a live message from the same minute, and only one person wrote that text then, the live sender gets the same name. Someone who has not written since the agent joined is linked the next time a newer export is imported.
 

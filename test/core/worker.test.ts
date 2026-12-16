@@ -87,7 +87,8 @@ test('only consulted sources can interrupt a reply, including evidence found by 
   memory.ingest(message(2, 'more old messages'));
   memory.ingest(message(3, 'release Friday'));
   for (let i = 4; i <= 18; i++) memory.ingest(message(i, 'chat'));
-  memory.ingest(question(19, 'Release?'));
+  // Words of the question are searched before the first call. These match nothing.
+  memory.ingest(question(19, 'When do we ship?'));
   let calls = 0;
   const gate = fakeGate({
     complete: async ({ prompt }) => {

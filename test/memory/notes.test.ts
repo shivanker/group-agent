@@ -22,9 +22,19 @@ test('competing claims remain visible and status updates change just the cited c
   db.putNote(commitment);
   db.putNote({ ...commitment, sourceIds: ['m2', 'm2'] });
   assert.deepEqual(db.notes(), [commitment, proposal]);
+  // A note is dated by the newest message it cites.
+  db.putNote({ ...commitment, title: 'Both', sourceIds: ['m1', 'm2'] });
+  assert.deepEqual(
+    db.datedNotes().map((note) => [note.title, note.time]),
+    [
+      ['Both', 2000],
+      ['Release day', 2000],
+      ['Release day', 1000],
+    ],
+  );
   const superseded = { ...proposal, status: 'superseded' } as const;
   db.putNote(superseded);
-  assert.deepEqual(open().notes(), [commitment, superseded]);
+  assert.deepEqual(open().notes().slice(1), [commitment, superseded]);
 });
 
 test('a failed replacement rolls back the preceding note status change', (t) => {

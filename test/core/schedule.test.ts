@@ -537,7 +537,8 @@ test('planning stays off until the operator enables it', async (t) => {
     say('I cannot plan that here.'),
   );
   assert.doesNotMatch(g.prompts[0]!.system, /schedule/);
-  assert.equal(g.prompts[0]!.now, undefined);
+  // Lookups take dates, so the clock is always given. Without planning it is UTC.
+  assert.equal(g.prompts[0]!.timezone, 'UTC');
   for (const result of g.results())
     assert.deepEqual(result, { error: 'Unavailable or not permitted. Do not assume a result.' });
   assert.deepEqual(g.replies, ['I cannot plan that here.']);

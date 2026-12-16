@@ -109,3 +109,38 @@ test('switching embedding models never compares vectors from different spaces', 
   assert.deepEqual(next.search('unrelated', [1, 0]), []);
   assert.equal(next.search('release', [1, 0])[0]?.event.messageId, 'm1');
 });
+
+test('a lookup keeps to a period and a named sender, and a period can be read in order', (t) => {
+  const { db } = fixture(t, { embeddings: true });
+  for (const [i, senderId, vector] of [
+    [1, 'alex', [1, 0]],
+    [2, 'sam', [1, 0]],
+    [3, 'alex', [1, 0]],
+    [4, 'sam', [0, 1]],
+  ] as const) {
+    db.ingest(event(i, { text: 'release ' + i, senderId }));
+    const job = db.claim()!;
+    db.setEmbedding(job, [...vector]);
+    db.finish(job);
+  }
+  db.setName('alex', 'Álex Río');
+  db.setName('sam', 'Sam');
+  const ids = (items: { event: { messageId: string } }[]) => items.map((p) => p.event.messageId);
+  assert.deepEqual(db.span(), { messages: 4, first: 1000, last: 4000 });
+
+  // Both the words and the vectors keep to the period. Neighbors still give context.
+  assert.deepEqual(ids(db.search('release', [1, 0], 1, { from: 2000, to: 3000 })), ['m3']);
+  assert.deepEqual(ids(db.search('', [1, 0], 4, { from: 2000, to: 2000 })), ['m2', 'm1', 'm3']);
+  // A name matches in any case, also beyond ASCII, and an unknown name finds nothing.
+  assert.deepEqual(ids(db.search('release', undefined, 2, { sender: 'ÁLEX' })), ['m3', 'm1']);
+  assert.deepEqual(db.search('release', [1, 0], 4, { sender: 'nobody' }), []);
+  // An excluded message is neither a hit nor a neighbor.
+  assert.ok(!ids(db.search('release', [1, 0], 4, { exclude: 'm3' })).includes('m3'));
+
+  assert.deepEqual(ids(db.between({ from: 2000 }, 2)), ['m2', 'm3']);
+  assert.deepEqual(ids(db.between({ to: 3999, sender: 'sam' }, 9)), ['m2']);
+  assert.deepEqual(db.between({}, 0), []);
+  db.ingest(event(5, { kind: 'delete', messageId: 'm2' }));
+  assert.deepEqual(ids(db.between({}, 9)), ['m1', 'm3', 'm4']);
+  assert.equal(db.span().messages, 3);
+});

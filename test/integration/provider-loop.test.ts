@@ -562,8 +562,9 @@ for (const direction of directions) {
     // One trace follows the reply from the provider calls to the adapter, and
     // each row records the provider and resolved model actually used.
     const rows = assertAuditClean(s, [signature, 'release-notes', 'Monday 7 December']);
-    // The trace is per event, so the tag's own background embedding shares it
-    // with the query embedding; the lanes interleave, the completions do not.
+    // The trace is per event, so the tag's own background embedding shares it with the
+    // embedding of the question that finds related history and with the query embedding.
+    // The lanes interleave, the completions do not.
     const traced = rows.filter((row) => row.trace === reply.trace);
     assert.deepEqual(
       traced
@@ -579,6 +580,7 @@ for (const direction of directions) {
         .filter((row) => row.operation !== 'complete')
         .map((row) => [row.operation, row.provider, row.model]),
       [
+        ['embed', 'openai', s.presets.embedding],
         ['embed', 'openai', s.presets.embedding],
         ['embed', 'openai', s.presets.embedding],
       ],
@@ -766,10 +768,11 @@ for (const direction of directions) {
     assert.deepEqual(errors, [
       [],
       [],
-      ['Invalid action'],
-      ['Invalid action', 'Invalid action'],
-      ['Invalid action', 'Invalid action', 'Invalid action'],
-      ['Invalid action', 'Invalid action', 'Invalid action', 'Unknown source'],
+      // Plain text is told apart from an object that is no listed action.
+      ['That reply was'],
+      ['That reply was', 'Invalid action'],
+      ['That reply was', 'Invalid action', 'Invalid action'],
+      ['That reply was', 'Invalid action', 'Invalid action', 'Unknown source'],
     ]);
     const rows = assertAuditClean(s).filter(
       (row) => row.trace === s.replies[0]!.trace && row.operation === 'complete',

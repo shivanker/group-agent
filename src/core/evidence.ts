@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { maskLinks, citationSnippet } from '../shared/links.ts';
-import type { Job, Memory, Note, Passage } from './memory/index.ts';
+import type { DatedNote, Job, Memory, Note, Passage } from './memory/index.ts';
 
 export function clip(text: string, limit: number) {
   return text.length <= limit ? text : text.slice(0, limit - 1) + '…';
@@ -16,7 +16,7 @@ export function visibleText(text: string, reference?: (url: string) => string) {
 
 // Match the same words used for full-text search. Work only on projected
 // text, so clipping cannot expose a fragment of a private URL or mention.
-const words = /[\p{L}\p{N}\p{M}]+/gu;
+export const words = /[\p{L}\p{N}\p{M}]+/gu;
 function locate(text: string, terms: Set<string>) {
   if (terms.size) {
     for (const word of text.matchAll(words)) {
@@ -107,8 +107,8 @@ export class Evidence {
       failed: item.failed,
     };
   }
-  note(note: Note) {
-    const refs = note.sourceIds.slice(0, 8).flatMap((id) => {
+  note(note: Note | DatedNote, sources = 8) {
+    const refs = note.sourceIds.slice(0, sources).flatMap((id) => {
       const item = this.#memory.get(id);
       return item ? [this.#reference(item)] : [];
     });
@@ -117,6 +117,8 @@ export class Evidence {
       status: note.status,
       title: clip(visibleText(note.title), 120),
       text: clip(visibleText(note.text), 600),
+      // The day of the newest message behind the note, so that notes can be put in order.
+      ...('time' in note ? { date: new Date(note.time).toISOString().slice(0, 10) } : {}),
       refs,
     };
   }
@@ -154,7 +156,8 @@ export function parseObject(text: string): unknown {
   return JSON.parse(
     text
       .trim()
-      .replace(/^\x60{3}(?:json)?\s*/i, '')
-      .replace(/\s*\x60{3}$/, ''),
+      // A model sometimes fences its object, also with more than three backticks.
+      .replace(/^\x60{3,}(?:json)?\s*/i, '')
+      .replace(/\s*\x60{3,}$/, ''),
   );
 }

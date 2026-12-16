@@ -22,7 +22,8 @@ import {
 import { indexPassage, unitVector } from './search.ts';
 import { contextRetryMs, maxAttempts, openStore, transaction, type Options } from './store.ts';
 
-export type { Passage } from './reader.ts';
+export type { Passage, Scope } from './reader.ts';
+export type { DatedNote } from './notes.ts';
 export type { Note };
 export type { NewSchedule, Schedule, ScheduleChanges } from './schedules.ts';
 

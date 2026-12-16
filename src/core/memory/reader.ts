@@ -1,7 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { ChatEvent } from '../../shared/event.ts';
-import { readNotes, type Note } from './notes.ts';
-import { find } from './search.ts';
+import { readNotes, type DatedNote, type Note } from './notes.ts';
+import { find, within, type Scope } from './search.ts';
+
+export type { Scope };
 
 export type Passage = {
   event: ChatEvent;
@@ -26,17 +28,46 @@ export class MemoryReader {
   }
 
   notes(): Note[] {
+    return this.datedNotes().map(({ time: _time, ...note }) => note);
+  }
+
+  /** The notes, newest first, each with the time of the newest message it cites. */
+  datedNotes(): DatedNote[] {
     return readNotes(this.#db);
   }
 
-  search(query: string, vector?: number[], limit = 12): Passage[] {
+  search(query: string, vector?: number[], limit = 12, scope: Scope = {}): Passage[] {
     return find(
       this.#db,
       query,
       this.#embeddingModel !== undefined ? vector : undefined,
       limit,
       this.#embeddingModel ?? 'default',
+      scope,
     ).map((id) => this.get(id)!);
+  }
+
+  /** How many messages are held and when the first and the last were written. */
+  span(): { messages: number; first?: number; last?: number } {
+    const row = this.#db
+      .prepare('SELECT count(*) AS n,min(timestamp) AS first,max(timestamp) AS last FROM active')
+      .get()!;
+    return {
+      messages: Number(row.n),
+      ...(row.n ? { first: Number(row.first), last: Number(row.last) } : {}),
+    };
+  }
+
+  /** Messages in the order they were written, for reading a period instead of searching it. */
+  between(scope: Scope, limit: number): Passage[] {
+    if (!Number.isSafeInteger(limit) || limit <= 0) return [];
+    const [where, values] = within(this.#db, scope);
+    return this.#db
+      .prepare(
+        `SELECT message_id FROM active e WHERE 1${where} ORDER BY timestamp,message_id LIMIT ?`,
+      )
+      .all(...values, limit)
+      .map((row) => this.get(String(row.message_id))!);
   }
 
   get(messageId: string): Passage | undefined {

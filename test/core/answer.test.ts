@@ -466,3 +466,146 @@ test('a saved persona preference is pinned for later answers, and an answer with
   assert.equal(await answer(memory, memory.claim()!, gate, features), 'Nobody yet. Go team!');
   assert.equal(memory.notes().length, 1);
 });
+
+// Plays the given actions in turn and collects what the model saw: each first prompt and
+// every lookup result.
+function scripted(...actions: object[]) {
+  const prompts: any[] = [];
+  let turn = 0;
+  const gate = fakeGate({
+    complete: async ({ prompt }) => {
+      prompts.push(JSON.parse(prompt));
+      return JSON.stringify(actions[turn++] ?? { action: 'answer', text: 'Done.' });
+    },
+  });
+  const results = () => prompts.at(-1).history.map((step: any) => JSON.parse(step.result));
+  return { gate, prompts, results };
+}
+
+test('old history that resembles the question is in view before any lookup, with the size of the memory', async (t) => {
+  const memory = memoryFor(t);
+  memory.ingest(message(1, 'Priya gets the invoice template on Monday.'));
+  for (let i = 2; i < 30; i++) memory.ingest(message(i, 'intervening banter'));
+  memory.putNote({
+    category: 'projects',
+    title: 'Invoices',
+    text: 'Template promised to Priya.',
+    status: 'confirmed',
+    sourceIds: ['message-1'],
+  });
+  memory.ingest(question(30, '@123456789 who gets the invoice template?'));
+  const { gate, prompts, results } = scripted({ action: 'search_group', query: 'invoice' });
+  await answer(memory, memory.claim()!, gate, features);
+
+  const first = prompts[0];
+  assert.equal(first.recent.length, 15);
+  assert.ok(first.recent.every((item: any) => item.text === 'intervening banter'));
+  // The question matches its own words best. It never comes back as something found.
+  assert.deepEqual(
+    first.related.map((item: any) => item.text),
+    ['Priya gets the invoice template on Monday.', 'intervening banter'],
+  );
+  assert.deepEqual(first.memory, { messages: 30, from: '2026-11-22', to: '2026-11-22', notes: 1 });
+  assert.equal(first.notes[0].date, '2026-11-22');
+  assert.equal(first.timezone, 'UTC');
+  assert.deepEqual(
+    results()[0].map((item: any) => item.text),
+    ['Priya gets the invoice template on Monday.', 'intervening banter'],
+  );
+});
+
+test('a period of the chat is read in order, a page at a time, and by person', async (t) => {
+  const memory = memoryFor(t);
+  for (let i = 1; i <= 40; i++)
+    memory.ingest(message(i, `${i} ` + 'x'.repeat(590), i % 2 ? {} : { senderId: '8888@lid' }));
+  memory.setName('8888@lid', 'Ben Okoro');
+  memory.ingest(question(41, '@123456789 what happened first?'));
+  const numbers = (result: any) => result.messages.map((item: any) => parseInt(item.text));
+  const first = scripted({ action: 'read_history', from: '2026-11-22' });
+  const job = memory.claim()!;
+  await answer(memory, job, first.gate, features);
+  const [page] = first.results();
+  assert.deepEqual(numbers(page).slice(0, 3), [1, 2, 3]);
+  assert.ok(numbers(page).length < 40);
+  assert.deepEqual(Object.keys(page.messages[0]), ['ref', 'time', 'sender', 'text']);
+
+  const rest = scripted(
+    { action: 'read_history', from: page.next, to: '2026-11-22T00:30' },
+    { action: 'read_history', from: '2026-11-22T00:37:00Z', sender: 'ben' },
+    { action: 'read_history', from: 'last week' },
+    { action: 'search_group', query: 'x', to: '22 Nov' },
+  );
+  await answer(memory, job, rest.gate, features);
+  const [next, ben, ...invalid] = rest.results();
+  // The next page starts where the first one stopped and ends with the period.
+  assert.equal(numbers(next)[0], numbers(page).at(-1) + 1);
+  assert.equal(numbers(next).at(-1), 30);
+  assert.equal(next.next, undefined);
+  assert.deepEqual(numbers(ben), [38, 40]);
+  assert.equal(ben.messages[0].sender, 'Ben Okoro');
+  for (const result of invalid) assert.match(result.error, /date such as 2026-11-30/);
+});
+
+test('notes are read by words, category and date, and say how to read on', async (t) => {
+  const memory = memoryFor(t);
+  for (let i = 1; i <= 60; i++) {
+    memory.ingest(message(i, 'fact ' + i, { timestamp: Date.UTC(2026, 10, i <= 30 ? i : 30, 12) }));
+    memory.putNote({
+      category: i % 2 ? 'projects' : 'decisions',
+      title: 'Note ' + i,
+      text:
+        (i === 7 ? 'Pricing page for the launch. ' : i === 9 ? 'Launch date. ' : '') +
+        'y'.repeat(400),
+      status: 'confirmed',
+      sourceIds: ['message-' + i],
+    });
+  }
+  memory.ingest(question(61, '@123456789 what do we know?'));
+  const titles = (result: any) => result.notes.map((note: any) => note.title);
+  const { gate, results } = scripted(
+    { action: 'lookup_notes', query: 'launch PRICING' },
+    {
+      action: 'lookup_notes',
+      query: '',
+      category: 'decisions',
+      from: '2026-11-03',
+      to: '2026-11-06',
+    },
+    { action: 'lookup_notes', query: '' },
+    { action: 'lookup_notes', query: '', from: '2026-11-01' },
+  );
+  await answer(memory, memory.claim()!, gate, features);
+  const [words, dated, newest, oldest] = results();
+  // The note with both words comes before the one with a single word.
+  assert.deepEqual(titles(words), ['Note 7', 'Note 9']);
+  assert.equal(words.notes[0].date, '2026-11-07');
+  assert.deepEqual(titles(dated), ['Note 4', 'Note 6']);
+  assert.equal(titles(newest)[0], 'Note 60');
+  assert.equal(newest.more, 60 - newest.notes.length);
+  assert.ok(Date.parse(newest.next.to) > 0);
+  assert.equal(titles(oldest)[0], 'Note 1');
+  assert.equal(
+    oldest.next.from,
+    new Date(Date.UTC(2026, 10, oldest.notes.length + 1, 12)).toISOString(),
+  );
+});
+
+test('a quote of a message that is not held is marked as missing', async (t) => {
+  const memory = memoryFor(t);
+  memory.ingest(question(1, '@123456789 what is this about?', { quotedId: 'never-seen' }));
+  const { gate, prompts } = scripted();
+  await answer(memory, memory.claim()!, gate, features);
+  assert.deepEqual(prompts[0].quoted, { missing: true });
+  memory.ingest(question(2, '@123456789 and this?'));
+  await answer(memory, memory.claim()!, gate, features);
+  assert.equal(prompts[1].quoted, null);
+});
+
+test('a fenced action is read whatever the length of its fence', async (t) => {
+  const memory = memoryFor(t);
+  memory.ingest(question(1, '@123456789 ready?'));
+  const gate = fakeGate({
+    complete: async () => '````json\n{"action":"answer","text":"Ready."}\n````',
+  });
+  assert.equal(await answer(memory, memory.claim()!, gate, features), 'Ready.');
+});
