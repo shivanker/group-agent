@@ -293,3 +293,18 @@ test('a service lock protects state even when Docker reports no containers', { s
   }
   assert.match(run(['backup']).output, /Verified private backup/);
 });
+
+test(
+  'update preflights every private file before taking a working deployment down',
+  { skip },
+  (t) => {
+    const { path, configure, running, run } = fixture(t);
+    configure();
+    running(...base);
+    writeFileSync(path('data/live/audit/stale'), 'synthetic');
+    chmodSync(path('data/live/audit/stale'), 0o644);
+    const { calls, output } = run(['update'], 1);
+    assert.match(output, /unsafe/);
+    assert(!calls.some((call) => call.includes('down')));
+  },
+);

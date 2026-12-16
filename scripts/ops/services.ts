@@ -12,7 +12,7 @@ import {
   type Container,
 } from './compose.ts';
 import { checkPrivate, type Mode, readiness } from './config.ts';
-import { backup } from './snapshots.ts';
+import { backup, preflightBackup } from './snapshots.ts';
 import { withServiceLocks } from './lock.ts';
 import { importChat } from './work.ts';
 
@@ -210,6 +210,7 @@ export function services(input: Invocation, config: Record<string, string>) {
     throw new OperatorError('Run update on a complete deployment or stop it first.');
   // Build before downtime. Preserve a core-only installation or a stopped one.
   run('build', ...baseServices, 'import', ...(mode === 'live' ? ['whatsapp', 'pair'] : ['replay']));
+  preflightBackup(mode);
   if (all.length) down();
   try {
     snapshot(mode);

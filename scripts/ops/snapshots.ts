@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   chmodSync,
+  accessSync,
   closeSync,
   constants,
   copyFileSync,
@@ -15,6 +16,7 @@ import {
   renameSync,
   rmSync,
   unlinkSync,
+  statfsSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
@@ -41,24 +43,61 @@ function requirePrivate(path: string, directory: boolean) {
   return stat;
 }
 
-// Walk a fixed set of roots. A manifest never supplies filesystem paths.
-// Include empty directories, sidecars and nested adapter state. Hash large
-// databases in chunks so that backups do not depend on their size fitting RAM.
-function inventory(root: string, mode: Mode, target?: string) {
-  const entries: [string, string][] = [];
-  const chunk = Buffer.allocUnsafe(1024 * 1024);
+// Walk fixed roots, never paths supplied by the manifest. Keep empty
+// directories, SQLite sidecars and nested adapter state. Skip all IPC.
+function walk(root: string, mode: Mode, entry: (name: string, dir: boolean, size: number) => void) {
   function visit(name: string, dir: boolean, children?: string[]) {
     const source = join(root, name);
-    requirePrivate(source, dir);
-    if (dir) {
-      if (target) mkdirSync(join(target, name), { mode: 0o700 });
-      entries.push([name, 'directory']);
+    const stat = requirePrivate(source, dir);
+    entry(name, dir, stat.size);
+    if (dir)
       for (const child of children ?? readdirSync(source).sort()) {
         const path = join(name, child);
         visit(path, lstatSync(join(root, path)).isDirectory());
       }
+  }
+  visit('.env.' + mode, false);
+  for (const name of ['data', 'secrets']) {
+    requirePrivate(join(root, name), true);
+    requirePrivate(join(root, name, mode), true);
+  }
+  for (const dir of persistent) requirePrivate(join(root, 'data', mode, dir), true);
+  visit('data/' + mode, true, persistent);
+  for (const key of [...serviceSecrets, ...providers])
+    requirePrivate(join(root, 'secrets', mode, key), false);
+  visit('secrets/' + mode, true);
+  const env = parseEnv(readFileSync(join(root, '.env.' + mode), 'utf8'));
+  if (env.MODE !== mode) throw new OperatorError('The settings belong to a different mode.');
+}
+
+// A running SQLite database can change under us. Only check metadata here.
+// The real copy and verification happen after shutdown under the service locks.
+export function preflightBackup(mode: Mode) {
+  privateDirectory('private/backups');
+  accessSync('private/backups', constants.W_OK);
+  const { bsize, bavail } = statfsSync('private/backups');
+  let blocks = 0;
+  walk('.', mode, (_name, _dir, size) => {
+    blocks += Math.max(1, Math.ceil(size / bsize));
+  });
+  if (blocks >= bavail)
+    throw new OperatorError(
+      'Insufficient space for an offline backup. Free space before updating.',
+    );
+}
+
+function inventory(root: string, mode: Mode, target?: string) {
+  const entries: [string, string][] = [];
+  const chunk = Buffer.allocUnsafe(1024 * 1024);
+  if (target)
+    for (const name of ['data', 'secrets']) mkdirSync(join(target, name), { mode: 0o700 });
+  walk(root, mode, (name, dir) => {
+    if (dir) {
+      if (target) mkdirSync(join(target, name), { mode: 0o700 });
+      entries.push([name, 'directory']);
       return;
     }
+    const source = join(root, name);
     const hash = createHash('sha256');
     const fd = openSync(source, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
@@ -73,21 +112,7 @@ function inventory(root: string, mode: Mode, target?: string) {
       copyFileSync(source, file, constants.COPYFILE_EXCL);
       chmodSync(file, 0o600);
     }
-  }
-
-  visit('.env.' + mode, false);
-  for (const name of ['data', 'secrets']) {
-    requirePrivate(join(root, name), true);
-    requirePrivate(join(root, name, mode), true);
-    if (target) mkdirSync(join(target, name), { mode: 0o700 });
-  }
-  for (const dir of persistent) requirePrivate(join(root, 'data', mode, dir), true);
-  visit('data/' + mode, true, persistent);
-  for (const key of [...serviceSecrets, ...providers])
-    requirePrivate(join(root, 'secrets', mode, key), false);
-  visit('secrets/' + mode, true);
-  const env = parseEnv(readFileSync(join(root, '.env.' + mode), 'utf8'));
-  if (env.MODE !== mode) throw new OperatorError('The settings belong to a different mode.');
+  });
   return entries;
 }
 
@@ -178,6 +203,13 @@ function newPath(mode: Mode, requested?: string) {
   const path = join(realpathSync(dirname(requested)), basename(requested));
   if (path.startsWith(process.cwd() + sep) && !path.startsWith(resolve('private') + sep))
     throw new OperatorError('Keep backups outside this checkout or under private/.');
+  if (
+    dirname(path) === resolve('private') &&
+    /^(?:restore-(?:live|demo)|(?:live|demo)\.lock)$/.test(basename(path))
+  )
+    throw new OperatorError(
+      'Choose a different backup destination. This path is reserved for the operator CLI.',
+    );
   return path;
 }
 
@@ -188,13 +220,14 @@ export function backup(mode: Mode, requested?: string) {
   mkdirSync(path, { mode: 0o700 });
   try {
     let entries = inventory('.', mode, path);
-    if (JSON.stringify(entries) !== JSON.stringify(inventory(path, mode)))
-      throw new OperatorError('Copy verification failed.');
     if (mode === 'live') {
+      // If the cold copy includes sidecars, verify it before allowing SQLite
+      // to recover its journal, then record the recovered files.
+      const sidecars = entries.some(([name]) => /-(?:journal|wal|shm)$/.test(name));
+      if (sidecars && JSON.stringify(entries) !== JSON.stringify(inventory(path, mode)))
+        throw new OperatorError('Copy verification failed.');
       checkGroup(path, parseEnv(readFileSync(join(path, '.env.live'), 'utf8')).GROUP_ID, false);
-      // Recovery can change the database and remove SQLite sidecars in the copy.
-      if (entries.some(([name]) => /-(?:journal|wal|shm)$/.test(name)))
-        entries = inventory(path, mode);
+      if (sidecars) entries = inventory(path, mode);
     }
     const manifest = { version: 1, mode, created: new Date().toISOString(), entries };
     const json = JSON.stringify(manifest, null, 2) + '\n';
@@ -205,6 +238,7 @@ export function backup(mode: Mode, requested?: string) {
       flag: 'wx',
       flush: true,
     });
+    verify(path, mode);
     return path;
   } catch (error) {
     rmSync(path, { recursive: true, force: true });

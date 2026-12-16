@@ -64,6 +64,8 @@ test(
     assert(!existsSync(join(snapshot, 'secrets/demo')));
     assert.throws(() => backup('live', snapshot), /already exists/);
     assert.throws(() => backup('live', './src-backup'), /outside/);
+    assert.throws(() => backup('live', 'private/restore-demo'), /reserved/);
+    assert.throws(() => backup('demo', 'private/live.lock'), /reserved/);
     writeFileSync(db, 'new');
     writeFileSync('secrets/live/openai', 'newkey');
     const preview = restore('live', snapshot, false);
