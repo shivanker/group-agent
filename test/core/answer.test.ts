@@ -71,16 +71,36 @@ test('a quarantined reader sees only the page and cannot write a note or choose 
   assert.deepEqual(requests, ['https://example.com/link', 'release schedule']);
   assert.deepEqual(memory.notes(), []);
 });
-test('only a direct explicit instruction writes a cited note, subsequent questions can read it', async (t) => {
+test('the model chooses what to keep, the note cites the asking message and later questions can read it', async (t) => {
   const memory = memoryFor(t);
-  memory.ingest(question(1, '@123456789 remember this: follow the schedule', { forwarded: true }));
+  memory.ingest(question(1, '@123456789 we follow the schedule', { forwarded: true }));
   assert.equal(memory.claim(), undefined);
-  const tag = question(2, '@123456789 remember this: Follow the schedule.');
+  const tag = question(2, '@123456789 btw we always follow the schedule');
   memory.ingest(tag);
   const job = memory.claim()!;
-  assert.match(await answer(memory, job, fakeGate(), features), /Noted/);
+  const keep = fakeGate({
+    complete: async ({ system }) => {
+      assert.match(system, /you decide what goes into them/);
+      return JSON.stringify({
+        action: 'answer',
+        text: 'Got it, noted!',
+        remember: [{ category: 'projects', title: 'Schedule', text: 'Follow the schedule.' }],
+      });
+    },
+  });
+  assert.equal(await answer(memory, job, keep, features), 'Got it, noted!');
+  // A job that runs again after a failed send does not save a second copy.
+  assert.equal(await answer(memory, job, keep, features), 'Got it, noted!');
   memory.finish(job);
-  assert.deepEqual(memory.notes()[0]?.sourceIds, [tag.messageId]);
+  assert.deepEqual(memory.notes(), [
+    {
+      category: 'projects',
+      title: 'Schedule',
+      text: 'Follow the schedule.',
+      status: 'confirmed',
+      sourceIds: [tag.messageId],
+    },
+  ]);
   memory.ingest(question(3, 'What was saved?'));
   let n = 0;
   const gate = fakeGate({
@@ -163,13 +183,30 @@ test('clipping a citation cannot turn ordinary text into a domain and discard th
   assert.equal(calls, 1);
 });
 
-test('direct instructions retain priority, note titles are masked and invalid citations retry', async (t) => {
+test('saved instructions retain priority, a note keeps its link, notes are masked and invalid citations retry', async (t) => {
   const memory = memoryFor(t);
-  memory.ingest(
-    question(1, '@12345678 remember this: Ask @12345678 https://example.org/key?sig=CANARY'),
-  );
+  memory.ingest(question(1, '@12345678 Ask @12345678 https://example.org/key?sig=CANARY'));
   const command = memory.claim()!;
-  await answer(memory, command, fakeGate(), features);
+  let saves = 0;
+  const keep = fakeGate({
+    complete: async ({ prompt }) => {
+      assert.doesNotMatch(prompt, /CANARY|12345678/);
+      // A reference this request never issued is refused before anything is saved.
+      const url = saves++ ? '[u1]' : '[u9]';
+      return JSON.stringify({
+        action: 'answer',
+        text: 'Noted.',
+        remember: [{ category: 'instructions', title: 'Ask', text: 'Ask @member ' + url }],
+      });
+    },
+  });
+  // The link in the message is still being read, which the reply says.
+  assert.match(await answer(memory, command, keep, features), /^Noted\./);
+  assert.equal(saves, 2);
+  assert.deepEqual(
+    memory.notes().map((note) => note.text),
+    ['Ask @member https://example.org/key?sig=CANARY'],
+  );
   memory.finish(command);
   for (let i = 0; i < 23; i++)
     memory.putNote({
@@ -362,11 +399,19 @@ test('a repository lookup is cited by reference and stays off without configured
   assert.equal(lookups.length, 1);
 });
 
-test('"from now on" saves a persona preference, but a question that starts that way is answered', async (t) => {
+test('a saved persona preference is pinned for later answers, and an answer without notes saves nothing', async (t) => {
   const memory = memoryFor(t);
-  memory.ingest(question(1, '@123456789 from now on, sign off with a cheer'));
+  memory.ingest(question(1, '@123456789 could you sign off with a cheer?'));
   const saved = memory.claim()!;
-  assert.match(await answer(memory, saved, fakeGate(), features), /Noted/);
+  const keep = fakeGate({
+    complete: async () =>
+      JSON.stringify({
+        action: 'answer',
+        text: 'Will do. Go team!',
+        remember: [{ category: 'instructions', title: 'Sign-off', text: 'sign off with a cheer' }],
+      }),
+  });
+  assert.equal(await answer(memory, saved, keep, features), 'Will do. Go team!');
   memory.finish(saved);
   assert.deepEqual(
     memory.notes().map((note) => [note.category, note.text]),

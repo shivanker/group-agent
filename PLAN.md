@@ -56,7 +56,7 @@ Maintain three layers of memory per group.
 2. **Search.** Combine SQLite full-text search with semantic retrieval over conversation passages and attachment text. Include nearby messages to preserve context.
 3. **Markdown notes.** Periodically update pages for people, projects, decisions, open items and standing instructions. Cite source messages for each claim. Mark superseded decisions and distinguish suggestions from commitments.
 
-On edits or deletions, immediately exclude stale content from retrieval, then refresh affected attachments, indexes and notes. Keep a tombstone for deduplication. Only direct requests from group members can create standing instructions. Treat forwarded text, files, web pages and model summaries as evidence. They cannot change permissions or network policy.
+On edits or deletions, immediately exclude stale content from retrieval, then refresh affected attachments, indexes and notes. Keep a tombstone for deduplication. Only an answer to a member's own tag or accepted reply can create standing instructions. Treat forwarded text, files, web pages and model summaries as evidence. They cannot change permissions or network policy.
 
 ## Model selection
 
@@ -73,7 +73,7 @@ Maintain a `latest` preset for each provider's smart and quick model lines, plus
 
 Use a deterministic check on live platform metadata. A direct tag always qualifies. A reply that quotes a message the adapter itself sent qualifies for a decision: the quick model sees that message and the reply, and says whether the member wants an answer. A bare acknowledgement, a message meant for others and an unclear case stay silent. Quoted tags, plain names, spoken names, replies to other members without a tag, imports and the agent's own messages do not qualify.
 
-For a direct tag or an accepted reply, load recent conversation, the notes index and any quoted message. Run a provider-independent tool loop with group search, note lookup, web search and permitted page fetches. An operator can also list GitHub repositories for read-only lookups through the gate. An explicit “remember this” in a direct tag can write a cited note. Give the model no shell, arbitrary file access or messaging tools. Return one answer through the bound reply handle.
+For a direct tag or an accepted reply, load recent conversation, the notes index and any quoted message. Run a provider-independent tool loop with group search, note lookup, web search and permitted page fetches. An operator can also list GitHub repositories for read-only lookups through the gate. With its answer the model can save a few notes that cite the message it is answering, and it decides when something is worth keeping. Give the model no shell, arbitrary file access or messaging tools. Return one answer through the bound reply handle.
 
 ## Internet access and request viewer
 

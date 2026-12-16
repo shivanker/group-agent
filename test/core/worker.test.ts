@@ -504,6 +504,6 @@ test('an undecided quote stays silent, and a decided one still reports a failed 
   memory.ingest(quoting(4, 'remember this: answer in French'));
   assert.ok(await runNext(options, 'reply'));
   assert.deepEqual(replies, ['I couldn’t reach a reliable answer. Please try again later.']);
-  // Only a tagged command saves a preference.
+  // An answer that failed saves nothing.
   assert.deepEqual(memory.notes(), []);
 });
