@@ -1,4 +1,4 @@
-# Optional WhatsApp adapter
+# Optional Baileys adapter
 
 This is an unofficial linked-device integration using Baileys 7.2.3. It has no
 affiliation with WhatsApp or Meta. The protocol can change, and use can put
@@ -8,7 +8,7 @@ be trusted with the **whole account**, including unrelated chats.
 
 ## Operation
 
-The host starts `startWhatsApp` from [src/index.ts](src/index.ts) in an isolated
+The host starts `startBaileys` from [src/index.ts](src/index.ts) in an isolated
 process. Supply one numeric group JID (for example `123456789@g.us` or
 `123456-789@g.us`), a private persistent `dataDir`, an absolute Unix
 `gateSocket`, its private `gateToken`, the authenticated core delivery callback
@@ -27,7 +27,8 @@ network isolation and shutdown via `close()`.
    phone. If pairing again from scratch, use fresh storage. Starting fresh
    loses pending events, handles and duplicate protection.
 
-Keep `<dataDir>/whatsapp/state.sqlite` private. The adapter takes an exclusive
+Keep `<dataDir>/whatsapp/state.sqlite` private. The directory name stays
+unchanged so existing Baileys sessions and backups continue to work. The adapter takes an exclusive
 SQLite lock and restricts the directory to mode 0700 and database to 0600.
 The database is **not encrypted**. Protect the volume and backups, and keep
 them out of source control. It contains account and Signal keys, group message
@@ -119,7 +120,7 @@ blob downloads are blocked. Regional CDN redirects to other hosts fail closed.
 The gate sees tunnel destinations, lifetimes and byte counts. TLS hides the
 individual WebSocket frames and media URLs.
 
-Run `node --test 'packages/whatsapp/test/*.test.ts'` from the repository root
+Run `node --test 'packages/baileys/test/*.test.ts'` from the repository root
 on Node 24. Tests use synthetic messages, temporary storage, injected transports
 and a local Unix gate. They require no account. Recheck the proxy hooks and
 event shapes before upgrading Baileys. Actual pairing, live group delivery and

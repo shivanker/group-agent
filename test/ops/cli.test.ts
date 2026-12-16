@@ -74,7 +74,7 @@ else if (args[0]==='compose') {
       env: {
         PATH: root + ':' + process.env.PATH,
         MODE: 'demo',
-        COMPOSE_PROFILES: 'tools,whatsapp',
+        COMPOSE_PROFILES: 'tools,baileys',
       },
       cwd: root,
       encoding: 'utf8',
@@ -132,7 +132,7 @@ test(
     configure();
     running(...base);
     assert.match(run(['pair'], 1).output, /interactive/);
-    running(...base, 'whatsapp');
+    running(...base, 'baileys');
     assert.match(run(['pair'], 1).output, /Stop the adapter/);
     assert.match(run(['start', '--core-only'], 1).output, /already running/);
     running(...base, 'pair');
@@ -150,8 +150,8 @@ test(
     assert.match(run(['jobs'], 1).output, /Core unavailable.*start --core-only/);
     db.prepare('UPDATE account SET creds=?').run(JSON.stringify({ me: { id: 'synthetic' } }));
     db.close();
-    assert.equal(run(['start']).calls.at(-1)?.at(-1), 'whatsapp');
-    assert.match(run(['restart', 'whatsapp'], 1).output, /stopped/);
+    assert.equal(run(['start']).calls.at(-1)?.at(-1), 'baileys');
+    assert.match(run(['restart', 'baileys'], 1).output, /stopped/);
     assert.deepEqual(run(['restart', 'viewer']).calls[0]?.slice(-2), [
       '--force-recreate',
       'viewer',
@@ -245,7 +245,7 @@ test(
     );
     assert.equal(crash.signal, 'SIGKILL');
     assert(existsSync(join(dir, 'state.sqlite-journal')));
-    assert.equal(run(['start']).calls[0]?.at(-1), 'whatsapp');
+    assert.equal(run(['start']).calls[0]?.at(-1), 'baileys');
     assert(!existsSync(join(dir, 'state.sqlite-journal')));
   },
 );

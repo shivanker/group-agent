@@ -21,7 +21,7 @@ import {
 import qr from 'qrcode-terminal';
 import { InvalidCapability } from '../../../src/shared/adapter.ts';
 import { type ChatEvent } from '../../../src/shared/event.ts';
-import { startWhatsApp } from '../src/index.ts';
+import { startBaileys } from '../src/index.ts';
 import { run, type Options } from '../src/runtime.ts';
 import { openState, authentication } from '../src/state.ts';
 import { GateAgent } from '../src/gate.ts';
@@ -98,11 +98,11 @@ function setup(t: TestContext, paired = true, now = () => 100_000) {
 
 test('startup requires pairing, with QR suppressed outside explicit terminal mode', async (t) => {
   const { options } = setup(t, false);
-  await assert.rejects(startWhatsApp(options), /explicit pairing/);
+  await assert.rejects(startBaileys(options), /explicit pairing/);
   const original = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
   Object.defineProperty(process.stdout, 'isTTY', { value: false, configurable: true });
   try {
-    await assert.rejects(startWhatsApp({ ...options, pairing: true }), /private terminal/);
+    await assert.rejects(startBaileys({ ...options, pairing: true }), /private terminal/);
   } finally {
     if (original) Object.defineProperty(process.stdout, 'isTTY', original);
     else Reflect.deleteProperty(process.stdout, 'isTTY');

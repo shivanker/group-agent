@@ -81,7 +81,7 @@ export function containers(mode: Mode): Container[] {
             'This Docker project belongs to another checkout. Use that directory.',
           );
         if (
-          ![...baseServices, 'whatsapp', 'replay', 'pair', 'import'].includes(service) ||
+          ![...baseServices, 'baileys', 'replay', 'pair', 'import'].includes(service) ||
           typeof id !== 'string' ||
           !/^[a-f0-9]{64}$/.test(id) ||
           typeof health !== 'string' ||
@@ -141,7 +141,7 @@ export function compose(
       'group-agent-' + mode,
       '--env-file',
       '/dev/null',
-      ...(mode === 'live' ? ['--profile', 'whatsapp'] : []),
+      ...(mode === 'live' ? ['--profile', 'baileys'] : []),
       ...args,
     ],
     {

@@ -16,7 +16,7 @@ npm run verify:compose
 
 ## Review by area
 
-- **Adapter** — keep all protocol dependencies in [packages/whatsapp](packages/whatsapp). Recheck original event envelopes, primary and alternate addressing, recovery, edits, revokes, secret persistence, media authentication and single-use submissions before upgrading Baileys. Exercise both connection paths through the gate.
+- **Adapter** — keep all protocol dependencies in [packages/baileys](packages/baileys). Recheck original event envelopes, primary and alternate addressing, recovery, edits, revokes, secret persistence, media authentication and single-use submissions before upgrading Baileys. Exercise both connection paths through the gate.
 - **Core** — exercise duplicate events, restarts, stale claims, stale evidence, partial enrichment and import replay. Keep source changes and their queued work in one transaction. Provider prompts must use the evidence projection. Avoid serializing raw events, URLs, credentials or handles.
 - **Gate** — add both an allowed case and a rejection case for each route. Verify a rejected attempt has one redacted audit record. Preserve exact grants across redirects, public-address checks and provider-specific request construction. Review [model capabilities](docs/models.md) with each preset change.
 - **Viewer** — verify filters, in-flight updates, detail traces, an empty/unavailable log, foreign origins and narrow screens. Keep external resources, dynamic HTML and write operations out of the viewer.

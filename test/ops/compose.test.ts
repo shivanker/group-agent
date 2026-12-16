@@ -27,7 +27,7 @@ switch(args[0]) {
   );
   process.env = {
     PATH: bin + ':' + old.PATH,
-    COMPOSE_PROFILES: 'whatsapp,tools',
+    COMPOSE_PROFILES: 'baileys,tools',
     COMPOSE_FILE: 'other.yml',
     MODE: 'live',
     GATE_NETWORK: 'bridge',
@@ -44,7 +44,7 @@ switch(args[0]) {
         'group-agent-' + mode,
         '--env-file',
         '/dev/null',
-        ...(mode === 'demo' ? [] : ['--profile', 'whatsapp']),
+        ...(mode === 'demo' ? [] : ['--profile', 'baileys']),
         'config',
         '--quiet',
       ],

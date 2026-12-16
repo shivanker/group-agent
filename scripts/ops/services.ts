@@ -76,10 +76,10 @@ export async function doctor(mode: Mode, config: Record<string, string>) {
     );
   }
   if (mode === 'live') {
-    if (!healthy(list, 'whatsapp'))
+    if (!healthy(list, 'baileys'))
       console.info(
         existsSync(session)
-          ? 'WhatsApp is stopped. Session state exists.'
+          ? 'Baileys is stopped. Session state exists.'
           : 'First pairing needs ./agent start --core-only and ./agent pair.',
       );
     console.info('Provider access and WhatsApp delivery require a live test.');
@@ -169,7 +169,7 @@ export function services(input: Invocation, config: Record<string, string>) {
           '.',
       );
     if (command === 'import') return importChat(input, config);
-    if (list.some((row) => row.service === 'whatsapp'))
+    if (list.some((row) => row.service === 'baileys'))
       throw new OperatorError(
         'Stop the adapter before pairing. Use ./agent stop and ./agent start --core-only.',
       );
@@ -187,15 +187,15 @@ export function services(input: Invocation, config: Record<string, string>) {
   const up = (...args: string[]) => run('up', '-d', '--wait', '--wait-timeout', '120', ...args);
   if (command === 'start') {
     const withAdapter = mode === 'live' && !values['core-only'];
-    if (!withAdapter && active.includes('whatsapp'))
+    if (!withAdapter && active.includes('baileys'))
       throw new OperatorError(
-        'WhatsApp is already running. Stop the project before starting only the core services.',
+        'Baileys is already running. Stop the project before starting only the core services.',
       );
-    if (withAdapter && !active.includes('whatsapp') && !paired(config.GROUP_ID!))
+    if (withAdapter && !active.includes('baileys') && !paired(config.GROUP_ID!))
       throw new OperatorError(
         'No saved pairing for this group. Run ./agent start --core-only and ./agent pair first.',
       );
-    up(...baseServices, ...(withAdapter ? ['whatsapp'] : []));
+    up(...baseServices, ...(withAdapter ? ['baileys'] : []));
     viewer(config);
     return;
   }
@@ -212,7 +212,7 @@ export function services(input: Invocation, config: Record<string, string>) {
   )
     throw new OperatorError('Run update on a complete deployment or stop it first.');
   // Build before downtime. Preserve a core-only installation or a stopped one.
-  run('build', ...baseServices, 'import', ...(mode === 'live' ? ['whatsapp', 'pair'] : ['replay']));
+  run('build', ...baseServices, 'import', ...(mode === 'live' ? ['baileys', 'pair'] : ['replay']));
   preflightBackup(mode);
   if (all.length) down();
   try {

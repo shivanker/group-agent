@@ -181,7 +181,7 @@ test(
   },
 );
 
-test('checks the group in the core, gate and WhatsApp storage before swapping', { skip }, (t) => {
+test('checks the group in the core, gate and Baileys storage before swapping', { skip }, (t) => {
   fixture(t);
   const groupId = '111@g.us';
   const old = process.umask(0o077);

@@ -55,7 +55,7 @@ ${Object.entries(commands)
   backup [NEW_DIRECTORY]
   restore DIRECTORY [--commit]
 
-Services    gate, core, viewer, whatsapp (live only)
+Services    gate, core, viewer, baileys (live only)
 First use   ./agent setup, configure .env.live and secrets/live, then ./agent doctor
 Guide       docs/operations.md
 `;
@@ -97,7 +97,7 @@ export function parseCommand(args: string[]) {
       throw invalid();
     if (
       ['logs', 'restart'].includes(command) &&
-      !['gate', 'core', 'viewer', ...(values.demo ? [] : ['whatsapp'])].includes(argument)
+      !['gate', 'core', 'viewer', ...(values.demo ? [] : ['baileys'])].includes(argument)
     )
       throw invalid();
   }

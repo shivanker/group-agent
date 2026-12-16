@@ -1,6 +1,6 @@
 # Security and privacy
 
-Treat this as a private, single-group service. Tell group members what it stores and which providers can receive their messages and files. Obtain their agreement before pairing or importing history. Use a dedicated test account first. The [WhatsApp adapter](packages/whatsapp/README.md) is unofficial and must be trusted with the entire linked account.
+Treat this as a private, single-group service. Tell group members what it stores and which providers can receive their messages and files. Obtain their agreement before pairing or importing history. Use a dedicated test account first. The [Baileys adapter](packages/baileys/README.md) is unofficial and must be trusted with the entire linked account.
 
 ## Who can connect to what
 

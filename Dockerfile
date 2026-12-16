@@ -4,7 +4,7 @@ WORKDIR /app
 # Git checkouts can use umask 077. Make only the image source readable by
 # the configured non-root UID. Runtime data and secrets are separate mounts.
 COPY --chmod=u=rwX,go=rX package*.json ./
-COPY --chmod=u=rwX,go=rX packages/whatsapp/package.json packages/whatsapp/
+COPY --chmod=u=rwX,go=rX packages/baileys/package.json packages/baileys/
 ENV NODE_ENV=production
 ENTRYPOINT ["node"]
 
@@ -58,10 +58,10 @@ COPY --chmod=u=rwX,go=rX src/runtime/viewer.ts src/runtime/
 USER node
 CMD ["src/runtime/viewer.ts"]
 
-FROM base AS whatsapp
+FROM base AS baileys
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
-COPY --chmod=u=rwX,go=rX packages/whatsapp/src packages/whatsapp/src
+COPY --chmod=u=rwX,go=rX packages/baileys/src packages/baileys/src
 COPY --chmod=u=rwX,go=rX src/shared src/shared
-COPY --chmod=u=rwX,go=rX src/runtime/common.ts src/runtime/health.ts src/runtime/adapter.ts src/runtime/whatsapp.ts src/runtime/
+COPY --chmod=u=rwX,go=rX src/runtime/common.ts src/runtime/health.ts src/runtime/adapter.ts src/runtime/baileys.ts src/runtime/
 USER node
-CMD ["src/runtime/whatsapp.ts"]
+CMD ["src/runtime/baileys.ts"]

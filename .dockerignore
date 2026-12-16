@@ -7,5 +7,5 @@
 !src/viewer/static/live.js
 !src/viewer/static/app.css
 !src/viewer/static/favicon.svg
-!packages/whatsapp/package.json
-!packages/whatsapp/src/*.ts
+!packages/baileys/package.json
+!packages/baileys/src/*.ts

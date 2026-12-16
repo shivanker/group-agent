@@ -27,16 +27,16 @@ jobs:
       - name: Keep private files out of the Docker context
         run: |
           context=$(mktemp -d)
-          touch src/core/export.txt src/viewer/audit.sqlite packages/whatsapp/src/session.key
+          touch src/core/export.txt src/viewer/audit.sqlite packages/baileys/src/session.key
           printf 'FROM scratch\nCOPY . /\n' | docker build --file - --output "type=local,dest=$context" .
           test -f "$context/src/core/worker.ts"
           test ! -e "$context/src/core/export.txt"
           test ! -e "$context/src/viewer/audit.sqlite"
-          test ! -e "$context/packages/whatsapp/src/session.key"
+          test ! -e "$context/packages/baileys/src/session.key"
       - name: Build and verify the offline containers from a private checkout
         run: |
-          chmod -R go-rwx src packages/whatsapp/src
-          chmod go-rwx package.json package-lock.json packages/whatsapp/package.json
+          chmod -R go-rwx src packages/baileys/src
+          chmod go-rwx package.json package-lock.json packages/baileys/package.json
           npm run verify:compose
       - name: Check the operator CLI and restore a synthetic deployment
         run: |

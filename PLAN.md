@@ -11,7 +11,7 @@ Someone posts a voice note proposing Friday for a release. Later, a teammate sha
 ## Process boundaries
 
 ```text
-WhatsApp ⇄ WhatsApp adapter ⇄ core ⇄ SQLite + Markdown
+WhatsApp ⇄ Baileys adapter ⇄ core ⇄ SQLite + Markdown
                 │               │
                 └───────┬───────┘
                    network gate → internet
@@ -21,7 +21,7 @@ WhatsApp ⇄ WhatsApp adapter ⇄ core ⇄ SQLite + Markdown
 
 The diagram shows logical connections. All external traffic, including the adapter's WhatsApp connection, goes through the network gate.
 
-### WhatsApp adapter
+### Baileys adapter
 
 Ship a separate, optional package that depends on Baileys. Document the unofficial integration, account risk and lack of affiliation. Keep protocol code, credentials and linked-device state out of the core.
 

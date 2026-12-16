@@ -27,13 +27,13 @@ const probe = `
   assert.equal(existsSync('/run/secrets/anthropic'),role==='gate');
   assert.equal(existsSync('/run/secrets/members'),role==='core');
   assert.equal(existsSync('/run/secrets/operator'),role==='core');
-  assert.equal(existsSync('/app/node_modules/baileys'),role==='whatsapp');
+  assert.equal(existsSync('/app/node_modules/baileys'),role==='baileys');
   assert.equal(existsSync('/audit/requests.sqlite'),viewer||role==='gate');
   if(viewer) {
     assert.equal(existsSync('/state'),false);
     assert.throws(()=>openSync('/audit/requests.sqlite','r+'),{code:'EROFS'});
   }
-  if(role==='whatsapp')await import('./packages/whatsapp/src/index.ts');
+  if(role==='baileys')await import('./packages/baileys/src/index.ts');
   if(role==='core'){
     const {endpoint}=await import('./src/runtime/common.ts');
     const {remoteGate}=await import('./src/shared/gateway.ts');
@@ -47,9 +47,9 @@ export async function verifyDemo(compose: Compose, base: string) {
   assert.equal(meta.status, 200);
   assert.equal(((await meta.json()) as { demo?: boolean }).demo, true);
   const trace = randomBytes(16).toString('hex');
-  for (const service of ['gate', 'core', 'viewer', 'whatsapp']) {
+  for (const service of ['gate', 'core', 'viewer', 'baileys']) {
     // Run the viewer probe through its additional inbound-only entrypoint.
-    // Override the WhatsApp command so the socket and account never start.
+    // Override the Baileys command so the socket and account never start.
     const command =
       service === 'core' || service === 'gate'
         ? ['exec', '-T', service, 'node']

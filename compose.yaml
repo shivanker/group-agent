@@ -100,10 +100,10 @@ services:
           "fetch('http://127.0.0.1:'+process.env.VIEWER_PORT+'/api/meta').then(r=>process.exit(r.ok?0:1))",
         ]
 
-  whatsapp: &whatsapp
+  baileys: &baileys
     <<: *service
-    profiles: [whatsapp]
-    build: { context: ., target: whatsapp }
+    profiles: [baileys]
+    build: { context: ., target: baileys }
     restart: unless-stopped
     network_mode: none
     environment: *identity
@@ -120,10 +120,10 @@ services:
       test: ['CMD', 'node', 'src/runtime/health.ts', 'adapter']
 
   pair:
-    <<: *whatsapp
+    <<: *baileys
     profiles: [tools]
     restart: 'no'
-    command: ['src/runtime/whatsapp.ts', 'pair']
+    command: ['src/runtime/baileys.ts', 'pair']
     stdin_open: true
     tty: true
     logging: { driver: none }

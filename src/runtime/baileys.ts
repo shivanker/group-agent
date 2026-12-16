@@ -1,4 +1,4 @@
-import { startWhatsApp } from '../../packages/whatsapp/src/index.ts';
+import { startBaileys } from '../../packages/baileys/src/index.ts';
 import { listenLocal } from '../shared/rpc.ts';
 import { adapterServer, delivery } from './adapter.ts';
 import { demo, endpoint, group, onShutdown, run } from './common.ts';
@@ -8,7 +8,7 @@ run(async () => {
   const pairing = process.argv[2] === 'pair';
   const gate = endpoint('gate-adapter'),
     adapter = endpoint('adapter');
-  const wa = await startWhatsApp({
+  const baileys = await startBaileys({
     groupId: group,
     dataDir: '/state',
     gateSocket: gate.socketPath,
@@ -16,10 +16,10 @@ run(async () => {
     pairing,
     deliver: delivery(group, endpoint('core'), gate),
   });
-  const server = adapterServer(wa, adapter.token, gate);
+  const server = adapterServer(baileys, adapter.token, gate);
   await listenLocal(server, adapter.socketPath);
   onShutdown(async () => {
     server.close();
-    await wa.close();
+    await baileys.close();
   });
 });

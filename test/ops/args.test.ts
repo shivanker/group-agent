@@ -6,6 +6,7 @@ test('operations default to live, changes need explicit flags and paired devices
   assert.equal(parseCommand(['status'])?.mode, 'live');
   assert.equal(parseCommand(['--demo', 'restart', 'core'])?.mode, 'demo');
   assert.equal(parseCommand(['logs', '-f', '--tail', '10', 'core'])?.values.follow, true);
+  assert.equal(parseCommand(['logs', 'baileys'])?.argument, 'baileys');
   assert.equal(parseCommand(['restore', './backup'])?.values.commit, undefined);
   assert.equal(
     parseCommand(['import', '--offset-minutes=-720', './chat file'])?.argument,
@@ -23,7 +24,8 @@ test('refuse ambiguous input or unsupported operations before doing any work', (
     'logs pair',
     'logs --tail -1',
     'logs --tail 10001',
-    '--demo logs whatsapp',
+    '--demo logs baileys',
+    'logs whatsapp',
     'restart import',
     'start --commit',
     'retry-failed --kind reply',
