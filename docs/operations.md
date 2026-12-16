@@ -30,6 +30,8 @@ This builds the images and runs the offline demo. It checks that direct connecti
 
 ## Prepare a live deployment
 
+These pairing instructions use the default Baileys transport. For an existing GOWA session, follow the [GOWA host adapter guide](../packages/gowa/README.md). Its local intake mode works before provider setup.
+
 1. Read [security and privacy](../SECURITY.md) and the [unofficial adapter notes](../packages/baileys/README.md). Obtain the group's agreement. Use a dedicated account in a small test group without disappearing messages.
 2. Run `./agent setup` (also available as `npm run setup:live`). It creates private `.env.live`, `data/live/` and `secrets/live/` with the current user's UID and GID. Running setup again creates missing files without replacing existing values. Protect these directories and the host's disk. Do not copy the demo database into live storage.
 3. Edit `.env.live` locally. Set `GROUP_ID` to the exact numeric WhatsApp group JID, such as `123456789@g.us` or `123456-789@g.us`. Obtain it from a trusted administrator or an existing trusted integration. A display name or an invitation link is insufficient. The adapter does not enumerate other chats. A state directory is permanently scoped to one group.
@@ -137,6 +139,8 @@ Use a maintenance window. Messages received during downtime may arrive as histor
 ./agent backup
 ./agent start
 ```
+
+For GOWA, stop the host receiver separately before backup, restore or update. Start it again after maintenance. The GOWA session, credentials and media live outside this backup.
 
 The CLI prints a new directory under `private/backups/`. To choose a different disk, use `./agent backup /mnt/protected/group-copy` with an existing parent and a new destination. Within the checkout, use only the Git-ignored `private/` tree. A backup contains the mode's environment file, secrets, linked account, core memory, gate and audit data, including SQLite sidecars. Socket directories are excluded. Files are copied privately and verified against SHA-256 hashes. Keep an encrypted off-host copy. **Anyone who can read a backup can access account credentials and chat history.**
 

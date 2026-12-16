@@ -1,0 +1,32 @@
+[Unit]
+Description=Group Agent GOWA webhook receiver
+After=network.target
+
+[Service]
+Type=exec
+WorkingDirectory=%h/group-agent
+ExecStart=@NODE@ %h/group-agent/src/runtime/gowa.ts
+Restart=always
+RestartSec=2
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+TemporaryFileSystem=/run:ro
+BindReadOnlyPaths=@NODE@
+BindReadOnlyPaths=%h/group-agent/package.json %h/group-agent/node_modules %h/group-agent/src %h/group-agent/packages/gowa/src
+BindReadOnlyPaths=%h/group-agent/.env.live %h/whatsapp/gowa.env %h/whatsapp/data/gowa/statics/media
+BindReadOnlyPaths=%h/group-agent/secrets/live/core %h/group-agent/secrets/live/gate-adapter %h/group-agent/secrets/live/adapter
+BindReadOnlyPaths=%h/group-agent/data/live/ipc/core %h/group-agent/data/live/ipc/gate-adapter
+BindPaths=%h/group-agent/data/live/ipc/adapter %h/group-agent/data/live/adapter/gowa
+MemoryMax=384M
+TasksMax=48
+
+[Install]
+WantedBy=default.target

@@ -141,7 +141,7 @@ export function compose(
       'group-agent-' + mode,
       '--env-file',
       '/dev/null',
-      ...(mode === 'live' ? ['--profile', 'baileys'] : []),
+      ...(mode === 'live' && config.WHATSAPP_TRANSPORT !== 'gowa' ? ['--profile', 'baileys'] : []),
       ...args,
     ],
     {

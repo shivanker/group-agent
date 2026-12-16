@@ -42,7 +42,7 @@ run(async () => {
     coreToken: core.token,
     adapterToken: adapter.token,
     importToken: readSecret('import'),
-    tunnels: !demo,
+    tunnels: !demo && process.env.WHATSAPP_TRANSPORT !== 'gowa',
   });
   await listenLocal(servers.core, core.socketPath);
   await listenLocal(servers.adapter, adapter.socketPath);

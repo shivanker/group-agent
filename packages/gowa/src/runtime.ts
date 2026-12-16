@@ -1,0 +1,152 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { adapterServer, delivery } from '../../../src/runtime/adapter.ts';
+import {
+  AdapterUnavailable,
+  AmbiguousSend,
+  InvalidCapability,
+} from '../../../src/shared/adapter.ts';
+import type { ChatEvent } from '../../../src/shared/event.ts';
+import { listenLocal, readBytes, RpcError, type Endpoint } from '../../../src/shared/rpc.ts';
+import { forward, messages, openState, replyWindowMs } from '../../../src/transport/queue.ts';
+import { gowaClient, readMedia } from './client.ts';
+import { normalize, type MediaRef } from './normalize.ts';
+
+type Options = Parameters<typeof gowaClient>[0] & {
+  lid?: string;
+  webhookPort: number;
+  secret: string;
+  mode: 'intake' | 'live';
+  dataDir: string;
+  mediaDir: string;
+  core: Endpoint;
+  gate: Endpoint;
+  adapter: Endpoint;
+};
+
+export async function startGowa(options: Options) {
+  const { groupId, secret, gate, core, adapter, mode } = options;
+  if (!secret || !['intake', 'live'].includes(mode)) throw new Error('Missing GOWA settings');
+  const client = gowaClient(options);
+  const deliver = delivery(groupId, core, gate);
+  // Take the same exclusive socket lock as Baileys before opening any state.
+  let db: ReturnType<typeof openState> | undefined;
+  let queue: ReturnType<typeof messages<MediaRef>>;
+  let outbox: ReturnType<typeof forward> | undefined;
+  let stopping = false;
+
+  function restrict(event: ChatEvent) {
+    const age = Date.now() - event.timestamp;
+    if (mode === 'intake' || age > replyWindowMs || age < -60_000) {
+      event.origin = 'history';
+      delete event.replyHandle;
+    }
+  }
+  async function ready(handle: string) {
+    if (mode !== 'live') throw new InvalidCapability();
+    if (!outbox || stopping) throw new AdapterUnavailable();
+    queue.checkReply(handle, Date.now());
+    if (!(await client.ready()) || stopping) throw new AdapterUnavailable();
+  }
+  const rpc = adapterServer(
+    {
+      connected: () => !!outbox && !stopping,
+      status: () => ({
+        mode,
+        pending: Number(db?.prepare('SELECT count(*) AS n FROM outbox').get()?.n),
+      }),
+      // Prevent GOWA turning text into mentions. Check the final text at the gate.
+      formatReply: (text) => text.replace(/@(?=\d)/g, '＠'),
+      prepareReply: ready,
+      async reply(handle, text) {
+        await ready(handle);
+        const target = queue.consume(handle);
+        try {
+          await client.send(target.id, text);
+        } catch {
+          throw new AmbiguousSend();
+        }
+      },
+      async media(handle) {
+        if (mode !== 'live') throw new InvalidCapability();
+        if (!outbox || stopping) throw new AdapterUnavailable();
+        const bytes = await readMedia(options.mediaDir, queue.media(handle));
+        queue.media(handle); // An edit or revoke may have arrived during the read.
+        return bytes;
+      },
+    },
+    adapter.token,
+    gate,
+  );
+
+  const webhook = createServer(
+    { requestTimeout: 15000, headersTimeout: 5000 },
+    async (req, res) => {
+      try {
+        if (req.method !== 'POST' || req.url !== '/gowa/webhook') throw new RpcError(404);
+        const bytes = await readBytes(req, 2 * 1024 * 1024);
+        const header = req.headers['x-hub-signature-256'];
+        const expected = createHmac('sha256', secret).update(bytes).digest();
+        if (
+          typeof header !== 'string' ||
+          !/^sha256=[a-f0-9]{64}$/.test(header) ||
+          !timingSafeEqual(expected, Buffer.from(header.slice(7), 'hex'))
+        )
+          throw new RpcError(401);
+        let body: unknown;
+        try {
+          body = JSON.parse(bytes.toString());
+        } catch {
+          throw new RpcError(400);
+        }
+        const incoming = normalize(body, options);
+        if (incoming) {
+          restrict(incoming.event);
+          // Acknowledge only after the revision and pending delivery commit together.
+          if (queue.accept(incoming)) outbox?.wake();
+        }
+        res.writeHead(200).end();
+      } catch (error) {
+        res
+          .writeHead(error instanceof RpcError ? error.status : 500, { connection: 'close' })
+          .end();
+      }
+    },
+  );
+  webhook.maxConnections = 32;
+  async function close() {
+    stopping = true;
+    outbox?.stop();
+    if (webhook.listening) await new Promise<void>((resolve) => webhook.close(() => resolve()));
+    await new Promise<void>((resolve) => rpc.close(() => resolve()));
+    db?.close();
+  }
+  await listenLocal(rpc, adapter.socketPath);
+  try {
+    db = openState(options.dataDir, groupId, 'gowa');
+    db.prepare('UPDATE account SET creds=? WHERE creds IS NULL').run(options.self);
+    if (!db.prepare('SELECT 1 FROM account WHERE creds=?').get(options.self))
+      throw new Error('GOWA account mismatch');
+    queue = messages<MediaRef>(db, groupId);
+    webhook.listen(options.webhookPort, '127.0.0.1');
+    await once(webhook, 'listening');
+    const address = webhook.address();
+    if (!address || typeof address === 'string') throw new Error('Webhook unavailable');
+    if (mode === 'live') {
+      // An intake backlog can contain text that was already edited or
+      // revoked. Only the latest revision should reach the gate and core.
+      const current = db.prepare('SELECT event FROM current WHERE id=?');
+      outbox = forward(queue, async (event) => {
+        if (current.get(event.messageId)?.event !== event.eventId) return;
+        restrict(event);
+        await deliver(event);
+      });
+      outbox.wake();
+    }
+    return { port: address.port, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}

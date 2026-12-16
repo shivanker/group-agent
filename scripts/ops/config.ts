@@ -75,6 +75,13 @@ export function readConfig(mode: Mode): Record<string, string> {
     if (!ok) throw new OperatorError(`${file}: ${message}`);
   };
   expect(env.MODE === mode, `set MODE=${mode}.`);
+  env.WHATSAPP_TRANSPORT ??= 'baileys';
+  expect(
+    env.WHATSAPP_TRANSPORT === 'baileys' || (mode === 'live' && env.WHATSAPP_TRANSPORT === 'gowa'),
+    mode === 'live'
+      ? 'set WHATSAPP_TRANSPORT to baileys or gowa.'
+      : 'set WHATSAPP_TRANSPORT to baileys. GOWA is live only.',
+  );
   const network = mode === 'live' ? 'bridge' : 'none';
   expect(env.GATE_NETWORK === network, `set GATE_NETWORK=${network}.`);
   expect(env.RUN_AS === `${uid}:${gid}`, `set RUN_AS to the current user's ${uid}:${gid}.`);

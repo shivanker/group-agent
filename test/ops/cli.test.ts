@@ -89,16 +89,70 @@ else if (args[0]==='compose') {
       calls: lines ? lines.split('\n').map((line) => JSON.parse(line) as string[]) : [],
     };
   };
-  function configure() {
+  function configure(transport = 'baileys') {
     run(['setup']);
     writeFileSync(
       path('.env.live'),
-      readFileSync(path('.env.live'), 'utf8').replace('GROUP_ID=', 'GROUP_ID=123456@g.us'),
+      readFileSync(path('.env.live'), 'utf8')
+        .replace('GROUP_ID=', 'GROUP_ID=123456@g.us')
+        .replace('WHATSAPP_TRANSPORT=baileys', 'WHATSAPP_TRANSPORT=' + transport),
     );
     writeFileSync(path('secrets/live/openai'), 'SYNTHETIC_KEY');
   }
   return { root, run, path, configure, running };
 }
+
+test(
+  'GOWA starts only the base services and refuses conflicting Baileys operations',
+  { skip },
+  (t) => {
+    const { configure, run, running } = fixture(t);
+    configure('gowa');
+    const doctor = run(['doctor']);
+    assert.match(run(['status']).output, /GOWA receiver unavailable/);
+    assert.match(doctor.output, /group-agent-gowa/);
+    assert.doesNotMatch(doctor.output, /pair|baileys/i);
+    const start = run(['start']);
+    assert.match(start.output, /group-agent-gowa/);
+    assert.deepEqual(start.calls[0]?.slice(-3), ['gate', 'core', 'viewer']);
+    assert(!start.calls.flat().includes('baileys'));
+    running(...base);
+    assert.match(run(['pair'], 1).output, /only for Baileys/);
+    running(...base, 'baileys');
+    for (const command of ['start', 'restart', 'update', 'doctor']) {
+      const { calls, output } = run([command], 1);
+      assert.match(output, /Baileys is still active/);
+      assert(!calls.flat().some((arg) => ['up', 'down', 'build'].includes(arg)));
+    }
+    assert.equal(run(['stop']).calls[0]?.at(-1), 'down');
+  },
+);
+
+test(
+  'GOWA blocks update before shutdown while intake is running but allows stop',
+  { skip },
+  (t) => {
+    const { configure, path, run, running } = fixture(t);
+    configure('gowa');
+    running(...base);
+    const lock = lockFile(path('data/live/ipc/adapter/api.sock.lock'), 'socket');
+    try {
+      const { calls, output } = run(['update'], 1);
+      assert.match(output, /Stop group-agent-gowa/);
+      assert(!calls.flat().includes('down'));
+      assert.equal(run(['stop']).calls[0]?.at(-1), 'down');
+      assert.match(run(['backup'], 1).output, /Cannot lock storage/);
+    } finally {
+      lock.close();
+    }
+    running(...base);
+    const { calls } = run(['update']);
+    assert.deepEqual(calls[0]?.slice(-5), ['build', 'gate', 'core', 'viewer', 'import']);
+    assert.equal(calls[1]?.at(-1), 'down');
+    assert.deepEqual(calls[2]?.slice(-3), base);
+    assert(!calls.flat().some((arg) => ['baileys', 'pair'].includes(arg)));
+  },
+);
 
 test(
   'operator entry point needs no installation, stays local and checks setup before launch',

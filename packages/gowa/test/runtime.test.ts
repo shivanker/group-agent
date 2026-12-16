@@ -1,0 +1,234 @@
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { json } from 'node:stream/consumers';
+import test, { type TestContext } from 'node:test';
+import { adapterClient } from '../../../src/runtime/adapter.ts';
+import { eventSchema, type ChatEvent } from '../../../src/shared/event.ts';
+import { postFromEvent } from '../../../src/shared/provenance.ts';
+import { callLocal, listenLocal, rpcServer, type Endpoint } from '../../../src/shared/rpc.ts';
+import { startGowa } from '../src/runtime.ts';
+
+const groupId = '123-45@g.us';
+const self = '44@s.whatsapp.net';
+const deviceId = 'slot';
+const secret = 'a'.repeat(64);
+const trace = 'b'.repeat(32);
+const sender = '99@s.whatsapp.net';
+
+async function setup(t: TestContext) {
+  const cleanup = new AsyncDisposableStack();
+  t.after(() => cleanup.disposeAsync());
+  const dataDir = await mkdtemp(join(tmpdir(), 'gowa-runtime-'));
+  cleanup.defer(() => rm(dataDir, { recursive: true, force: true }));
+  const mediaDir = join(dataDir, 'media');
+  await mkdir(mediaDir);
+  const endpoint = (name: string): Endpoint => ({
+    socketPath: join(dataDir, name + '.sock'),
+    token: name.repeat(16),
+  });
+  const core = endpoint('core');
+  const gate = endpoint('gate');
+  const adapter = endpoint('adapter');
+  const posts: unknown[] = [];
+  const checks: unknown[] = [];
+  const events: ChatEvent[] = [];
+  const gateServer = cleanup.use(
+    rpcServer({
+      '/v1/post': { token: gate.token, run: (body) => posts.push(body) },
+      '/v1/check-reply': { token: gate.token, run: (body) => checks.push(body) },
+    }),
+  );
+  const coreServer = cleanup.use(
+    rpcServer({
+      '/v1/events': { token: core.token, run: (body) => events.push(eventSchema.parse(body)) },
+    }),
+  );
+  await listenLocal(gateServer, gate.socketPath);
+  await listenLocal(coreServer, core.socketPath);
+
+  const calls: string[] = [];
+  const sent: unknown[] = [];
+  const http = cleanup.use(
+    createServer(async (req, res) => {
+      calls.push(`${req.method} ${req.url}`);
+      const status = { device_id: deviceId, jid: self, is_connected: true, is_logged_in: true };
+      if (req.method === 'GET' && req.url === '/app/status') {
+        res.end(JSON.stringify({ code: 'SUCCESS', results: status }));
+      } else if (req.method === 'POST' && req.url === '/send/message') {
+        sent.push(await json(req));
+        res.end(JSON.stringify({ code: 'SUCCESS', results: { message_id: 'sent' } }));
+      } else res.writeHead(404).end();
+    }),
+  );
+  http.listen(0, '127.0.0.1');
+  await once(http, 'listening');
+  const address = http.address();
+  assert.ok(address && typeof address === 'object');
+  const options = {
+    groupId,
+    self,
+    deviceId,
+    port: address.port,
+    auth: 'test:local',
+    webhookPort: 0,
+    secret,
+    dataDir,
+    mediaDir,
+    core,
+    gate,
+    adapter,
+  };
+  let runtime: Awaited<ReturnType<typeof startGowa>> | undefined;
+  async function stop() {
+    await runtime?.close();
+    runtime = undefined;
+  }
+  cleanup.defer(stop);
+
+  async function start(mode: 'intake' | 'live') {
+    runtime = await startGowa({ ...options, mode });
+    const url = `http://127.0.0.1:${runtime.port}/gowa/webhook`;
+    return async (fields: Record<string, unknown> = {}, event = 'message', key = secret) => {
+      const payload = {
+        chat_id: groupId,
+        id: 'ONE',
+        timestamp: new Date().toISOString(),
+        from: sender,
+        is_from_me: false,
+        body: 'hello ✓',
+        mentions: [self],
+        ...fields,
+      };
+      const body = JSON.stringify(
+        { event, device_id: self, session_id: deviceId, payload },
+        null,
+        2,
+      );
+      const signature = createHmac('sha256', key).update(body).digest('hex');
+      const response = await fetch(url, {
+        method: 'POST',
+        body,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Hub-Signature-256': 'sha256=' + signature,
+        },
+      });
+      await response.arrayBuffer();
+      return response;
+    };
+  }
+  async function next() {
+    await t.waitFor(() => assert.ok(events.length > 0), { timeout: 3000 });
+    return events.shift()!;
+  }
+  return {
+    adapter,
+    start,
+    stop,
+    next,
+    posts,
+    checks,
+    events,
+    calls,
+    sent,
+    client: adapterClient(adapter),
+  };
+}
+
+test('rejects a wrong signature and ignores signed DMs before delivering the group message', async (t) => {
+  const { start, next, posts } = await setup(t);
+  const post = await start('live');
+  const forged = await post({ id: 'FORGED' }, 'message', 'wrong');
+  assert.equal(forged.status, 401);
+  assert.ok((await post({ id: 'DM', chat_id: sender })).ok);
+  assert.ok((await post()).ok);
+  const event = await next();
+  assert.equal(event.messageId, 'ONE');
+  assert.deepEqual(posts, [postFromEvent(event)]);
+});
+
+test('intake makes no outbound calls and survives reopening live as history without a reply handle', async (t) => {
+  const { adapter, client, start, stop, next, events, posts, checks, calls } = await setup(t);
+  const post = await start('intake');
+  assert.ok((await post()).ok);
+  assert.deepEqual(await callLocal(adapter, '/v1/health', null), {
+    ready: false,
+    mode: 'intake',
+    pending: 1,
+  });
+  await assert.rejects(client.reply('b'.repeat(64), 'no', trace), { status: 503 });
+  await stop();
+  assert.deepEqual(
+    { events, posts, checks, calls },
+    { events: [], posts: [], checks: [], calls: [] },
+  );
+  await start('live');
+  const event = await next();
+  assert.equal(event.messageId, 'ONE');
+  assert.equal(event.kind, 'message');
+  assert.equal(event.text, 'hello ✓');
+  assert.equal(event.origin, 'history');
+  assert.equal(event.replyHandle, undefined);
+  assert.deepEqual(posts, [postFromEvent(event)]);
+});
+
+test('a live tag authorizes exactly one checked group reply quoting the original', async (t) => {
+  const { start, next, client, calls, checks, sent } = await setup(t);
+  const post = await start('live');
+  assert.ok((await post()).ok);
+  const { origin, replyHandle } = await next();
+  assert.equal(origin, 'live');
+  assert.ok(replyHandle);
+  await client.prepareReply!(replyHandle);
+  await client.reply(replyHandle, 'answer @123', trace);
+  assert.deepEqual(checks, [{ text: 'answer ＠123', trace }]);
+  await assert.rejects(client.reply(replyHandle, 'again', trace), { status: 410 });
+  assert.ok(calls.includes('GET /app/status'));
+  assert.deepEqual(sent, [{ phone: groupId, message: 'answer ＠123', reply_message_id: 'ONE' }]);
+});
+
+test('a signed admin revoke invalidates an unused reply handle', async (t) => {
+  const { start, next, client, sent } = await setup(t);
+  const post = await start('live');
+  assert.ok((await post()).ok);
+  const { replyHandle } = await next();
+  assert.ok(replyHandle);
+  assert.ok(
+    (
+      await post(
+        { id: 'REVOKE', from: '88@s.whatsapp.net', revoked_message_id: 'ONE' },
+        'message.revoked',
+      )
+    ).ok,
+  );
+  const revoked = await next();
+  assert.equal(revoked.kind, 'delete');
+  assert.equal(revoked.messageId, 'ONE');
+  await assert.rejects(client.reply(replyHandle, 'late', trace), { status: 410 });
+  assert.deepEqual(sent, []);
+});
+
+test('intake delivers only the final revision of edited or revoked messages', async (t) => {
+  const { start, stop, next, posts } = await setup(t);
+  const post = await start('intake');
+  assert.ok((await post()).ok);
+  assert.ok((await post({ id: 'TWO' })).ok);
+  assert.ok(
+    (await post({ id: 'EDIT', original_message_id: 'ONE', body: 'new' }, 'message.edited')).ok,
+  );
+  assert.ok((await post({ id: 'REVOKE', revoked_message_id: 'TWO' }, 'message.revoked')).ok);
+  await stop();
+  await start('live');
+  const edit = await next();
+  const deletion = await next();
+  assert.equal(edit.kind, 'edit');
+  assert.equal(edit.text, 'new');
+  assert.equal(deletion.kind, 'delete');
+  assert.equal(deletion.text, '');
+  assert.deepEqual(posts, [postFromEvent(edit), postFromEvent(deletion)]);
+});

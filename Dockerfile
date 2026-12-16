@@ -62,6 +62,7 @@ FROM base AS baileys
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 COPY --chmod=u=rwX,go=rX packages/baileys/src packages/baileys/src
 COPY --chmod=u=rwX,go=rX src/shared src/shared
+COPY --chmod=u=rwX,go=rX src/transport src/transport
 COPY --chmod=u=rwX,go=rX src/runtime/common.ts src/runtime/health.ts src/runtime/adapter.ts src/runtime/baileys.ts src/runtime/
 USER node
 CMD ["src/runtime/baileys.ts"]

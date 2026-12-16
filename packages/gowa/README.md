@@ -1,0 +1,58 @@
+# Reuse a local GOWA session
+
+The host receiver accepts signed webhooks for **one account and one group** from stock [GOWA v9.12.3](https://github.com/aldinokemal/go-whatsapp-web-multidevice/tree/v9.12.3). The personal relay can keep using the same linked device. No QR scan or `./agent pair` is needed. Use a fresh Group Agent deployment. Changing transport on an existing database can split sender identities and duplicate history.
+
+## Start with local intake
+
+Obtain agreement for local storage, including any shared history. Use a group without disappearing messages. The [unit template](../../deploy/group-agent-gowa.service) assumes Linux with systemd user namespaces, Node 24.14+ and checkouts at `~/group-agent` and `~/whatsapp`. Adjust its paths and the [host entry point](../../src/runtime/gowa.ts) together if your layout differs.
+
+```sh
+cd ~/group-agent
+npm ci --ignore-scripts
+./agent setup
+install -d -m 700 data/live/adapter/gowa
+```
+
+Keep the generated `MODE=live` and service secrets. Set the following in the private `.env.live`, replacing all example IDs. Use the bare account number JID without a device suffix. The optional linked identity (LID) is needed to recognize LID-only mentions. The device ID is the GOWA session name.
+
+```dotenv
+WHATSAPP_TRANSPORT=gowa
+GROUP_ID=123456789@g.us
+GOWA_MODE=intake
+GOWA_DEVICE_ID=main
+GOWA_SELF_JID=123456789@s.whatsapp.net
+GOWA_SELF_LID=987654321@lid
+GOWA_PORT=3010
+GOWA_WEBHOOK_PORT=3012
+READ_PAGES=false
+```
+
+Bind GOWA REST to loopback. The receiver reads one `APP_BASIC_AUTH=user:password` pair and a random `WHATSAPP_WEBHOOK_SECRET` of at least 24 characters from `~/whatsapp/gowa.env` (mode 0600). Keep unrelated secrets out of that file. The GOWA media directory at `~/whatsapp/data/gowa/statics/media` must exist. Start the receiver before adding the webhook.
+
+```sh
+install -d ~/.config/systemd/user
+sed "s|@NODE@|$(command -v node)|g" deploy/group-agent-gowa.service > ~/.config/systemd/user/group-agent-gowa.service
+systemctl --user daemon-reload
+systemctl --user enable --now group-agent-gowa
+loginctl enable-linger "$USER"
+./agent status
+```
+
+For a host-networked GOWA container, append `http://127.0.0.1:3012/gowa/webhook` to the comma-separated `WHATSAPP_WEBHOOK` setting. Keep any existing personal relay first. Include `message,message.edited,message.revoked,message.deleted` in the event filter. Check that per-device overrides do not replace the global URLs. Back up GOWA's stopped storage and media before an upgrade. Recreate only the GOWA service after changing its environment. Recheck the paired device and personal relay.
+
+Have a consenting member send a test text. `./agent status` reports the actual receiver mode and pending event count over its authenticated Unix socket. Verify the count increases. This checks intake even when the Group Agent containers are stopped. The receiver acknowledges accepted events after SQLite commits in `data/live/adapter/gowa/state.sqlite`. Intake creates no reply handles and makes no calls to GOWA, the gate, core or model providers. The existing WhatsApp client and personal relay operate independently.
+
+## Enable processing separately
+
+**Enabling live delivery can send queued history to model providers**, including messages without a tag. Obtain agreement first. Configure provider keys and review the [live settings and smoke tests](../../docs/operations.md#prepare-a-live-deployment). Run `./agent doctor` and `./agent start` to start the gate, core and viewer. Doctor checks the full deployment and requires provider keys even if only intake is running.
+
+Set `GOWA_MODE=live` and run `systemctl --user restart group-agent-gowa`. Confirm mode and queue drainage with `./agent status`. Only the latest queued revision of each message reaches the gate and core. Intake events stay historical. They cannot authorize replies or standing instructions. Keep `FETCH_IMPORTED_LINKS=false` to exclude historical page fetches. Verify direct and forwarded tags, quoted replies, edits, deletions and media with a consenting participant. Only fresh direct tags can grant a single reply. Missing originals in GOWA can lead to an unquoted send. The adapter substitutes a full-width ＠ before digits to prevent unsolicited mentions, including inside links. The gate checks the resulting reply.
+
+## Operations and limits
+
+- `./agent stop` stops the containers. The receiver keeps queuing. Stop it separately with `systemctl --user stop group-agent-gowa` **before backup, restore or update**. Follow the [offline procedure](../../docs/operations.md), refresh host dependencies after code changes, reinstall the unit if its template or Node path changed, then start the receiver again. Restart it after changes to credentials or settings. Group Agent backups include the queue. Back up the separate GOWA session, credentials and media independently.
+- GOWA sends to the configured URLs sequentially and retries briefly. A slow first receiver can delay the second. An outage beyond the retry window can lose messages, including deletions. The local queue covers core downtime only after receipt. WhatsApp's Send history and GOWA phone sync do not guarantee individual webhooks. There is no automatic backfill.
+- The receiver checks the HMAC over raw bytes and discards unrelated events without logging their contents. It can see account-wide webhooks, the shared media directory and GOWA REST credentials. The unit restricts filesystem access. Network filtering in user units depends on the host. GOWA traffic bypasses the Group Agent network gate and its audit. Keep both HTTP ports local.
+- Auto-download in GOWA affects the whole account. The adapter reads a single validated file up to 32 MiB and verifies its SHA-256. A deletion invalidates handles but leaves GOWA files and historical revisions on disk. Plan retention separately.
+- GOWA omits the target author on revokes. Signed in-group removals suppress the matching message even for admin deletions. The receiver cannot verify the remover's role. Edits require the original author. An edit with no replacement text clears the old text and media access.
+- This integration uses the v9 webhook identity fields. Recheck the schema and test both consumers before upgrading across major versions.

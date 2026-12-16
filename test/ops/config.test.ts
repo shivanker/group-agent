@@ -75,6 +75,8 @@ test('a prepared demo is ready and passes on only known settings', { skip }, (t)
   assert.equal(config.NODE_OPTIONS, undefined);
   assert.equal(config.VIEWER_SERVE_ORIGIN, 'https://box.tail1.ts.net:4663');
   assert.deepEqual(check(), []);
+  env({ WHATSAPP_TRANSPORT: 'gowa' });
+  assert.throws(() => readConfig('demo'), /GOWA is live only/);
 });
 
 test('setup errors are rejected without echoing values', { skip }, (t) => {
@@ -83,6 +85,8 @@ test('setup errors are rejected without echoing values', { skip }, (t) => {
     [{ MODE: undefined }, /set MODE=live/],
     [{ MODE: 'demo' }, /set MODE=live/],
     [{ GATE_NETWORK: 'host' }, /set GATE_NETWORK=bridge/],
+    [{ WHATSAPP_TRANSPORT: 'unknown' }, /WHATSAPP_TRANSPORT/],
+    [{ WHATSAPP_TRANSPORT: '' }, /WHATSAPP_TRANSPORT/],
     [{ RUN_AS: '0:0' }, /set RUN_AS/],
     [{ VIEWER_PORT: '80' }, /VIEWER_PORT/],
     [{ VIEWER_PORT: '4664x' }, /VIEWER_PORT/],
@@ -111,6 +115,7 @@ test('setup errors are rejected without echoing values', { skip }, (t) => {
 
 test('live readiness requires a group and the keys the gate needs', { skip }, (t) => {
   const { env, write, check } = fixture(t, 'live');
+  assert.equal(readConfig('live').WHATSAPP_TRANSPORT, 'baileys');
   assert.deepEqual(readConfig('live').GROUP_ID, '');
   assert.deepEqual(check(), [
     'Set GROUP_ID in .env.live to the exact numeric WhatsApp group JID, such as 123456789@g.us.',

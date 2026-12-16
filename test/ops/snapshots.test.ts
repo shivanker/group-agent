@@ -181,7 +181,7 @@ test(
   },
 );
 
-test('checks the group in the core, gate and Baileys storage before swapping', { skip }, (t) => {
+test('checks the group in core, gate and both adapter stores before swapping', { skip }, (t) => {
   fixture(t);
   const groupId = '111@g.us';
   const old = process.umask(0o077);
@@ -195,15 +195,21 @@ test('checks the group in the core, gate and Baileys storage before swapping', {
     fetchImportedLinks: false,
   }).close();
   new Sources('data/live/gate/sources.sqlite', groupId).close();
-  mkdirSync('data/live/adapter/whatsapp');
-  const adapter = 'data/live/adapter/whatsapp/state.sqlite';
-  const db = new DatabaseSync(adapter);
-  db.exec("CREATE TABLE account (group_id TEXT); INSERT INTO account VALUES('111@g.us')");
-  db.close();
+  const adapters = ['whatsapp', 'gowa'].map((name) => `data/live/adapter/${name}/state.sqlite`);
+  for (const adapter of adapters) {
+    mkdirSync(dirname(adapter));
+    const db = new DatabaseSync(adapter);
+    db.exec("CREATE TABLE account (group_id TEXT); INSERT INTO account VALUES('111@g.us')");
+    db.close();
+  }
   const copy = backup('live');
   assert(restore('live', copy, true).previous);
-  const other = new DatabaseSync(adapter);
-  other.exec("UPDATE account SET group_id='222@g.us'");
-  other.close();
-  assert.throws(() => restore('live', copy, true), /group/);
+  for (const adapter of adapters) {
+    const other = new DatabaseSync(adapter);
+    other.exec("UPDATE account SET group_id='222@g.us'");
+    other.close();
+    assert.throws(() => backup('live'), /group/);
+    assert.throws(() => restore('live', copy, true), /group/);
+    copyFileSync(join(copy, adapter), adapter);
+  }
 });

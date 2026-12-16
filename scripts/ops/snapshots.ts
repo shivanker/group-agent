@@ -147,6 +147,7 @@ function checkGroup(root: string, group: string | undefined, readOnly: boolean) 
       createHash('sha256').update(group).digest('hex'),
     ],
     ['adapter/whatsapp/state.sqlite', 'SELECT group_id AS value FROM account', group],
+    ['adapter/gowa/state.sqlite', 'SELECT group_id AS value FROM account', group],
   ] as const;
   for (const [name, query, expected] of bindings) {
     const path = join(root, 'data/live', name);

@@ -43,7 +43,11 @@ export function delivery(groupId: string, core: Endpoint, gate: Endpoint) {
 }
 
 export function adapterServer(
-  adapter: Adapter & { connected?: () => boolean },
+  adapter: Adapter & {
+    connected?: () => boolean;
+    status?: () => { mode: 'intake' | 'live'; pending: number };
+    formatReply?: (text: string) => string;
+  },
   token: string,
   gate: Endpoint,
 ) {
@@ -59,7 +63,10 @@ export function adapterServer(
     }
   }
   return rpcServer({
-    '/v1/health': { token, run: () => ({ ready: adapter.connected?.() ?? true }) },
+    '/v1/health': {
+      token,
+      run: () => ({ ready: adapter.connected?.() ?? true, ...adapter.status?.() }),
+    },
     '/v1/media': {
       token,
       run: (body) => {
@@ -85,7 +92,8 @@ export function adapterServer(
           .safeParse(body);
         if (!parsed.success) throw new RpcError(400);
         const { handle: target, trace } = parsed.data;
-        let { text } = parsed.data;
+        if (adapter.connected && !adapter.connected()) throw new RpcError(503);
+        let text = adapter.formatReply?.(parsed.data.text) ?? parsed.data.text;
         try {
           await callLocal(gate, '/v1/check-reply', { text, trace });
         } catch (error) {

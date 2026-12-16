@@ -10,6 +10,7 @@ import {
 import qr from 'qrcode-terminal';
 import { AdapterUnavailable, AmbiguousSend } from '../../../src/shared/adapter.ts';
 import { type ChatEvent } from '../../../src/shared/event.ts';
+import { forward } from '../../../src/transport/queue.ts';
 import { GateAgent, mediaHost, socketHost } from './gate.ts';
 import { onOriginals, decryptEdit, preserveRecoveryFlags } from './mutations.ts';
 import { normalize, envelope, deletion, type MediaRef } from './normalize.ts';
@@ -29,50 +30,6 @@ type Socket = Pick<
 > &
   Partial<Pick<WASocket, 'placeholderResendCache'>>;
 type Download = typeof downloadContentFromMessage;
-
-// Only normalized events are retried. A core ack can get lost, so the event
-// including its original handles stays in SQLite until deliver resolves.
-function forward(queue: ReturnType<typeof messages>, deliver: Options['deliver']) {
-  let stopped = false;
-  let running = false;
-  let timer: NodeJS.Timeout | undefined;
-  let delay = 1000;
-
-  async function drain() {
-    running = true;
-    try {
-      while (!stopped) {
-        const event = queue.next();
-        if (!event) break;
-        const id = event.eventId;
-        await deliver(event);
-        if (stopped) break;
-        queue.ack(id);
-        delay = 1000;
-      }
-    } catch {
-      if (!stopped) {
-        timer = setTimeout(() => {
-          timer = undefined;
-          wake();
-        }, delay);
-        delay = Math.min(delay * 2, 60000);
-      }
-    } finally {
-      running = false;
-    }
-  }
-  function wake() {
-    if (!running && !timer && !stopped) void drain();
-  }
-  return {
-    wake,
-    stop() {
-      stopped = true;
-      clearTimeout(timer);
-    },
-  };
-}
 
 async function readMedia(ref: MediaRef, agent: GateAgent, download: Download) {
   const stream = await download(

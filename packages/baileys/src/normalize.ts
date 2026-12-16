@@ -14,27 +14,14 @@ import {
   type ChatEvent,
   type Attachment,
 } from '../../../src/shared/event.ts';
+import { user, type Incoming as QueueIncoming } from '../../../src/transport/queue.ts';
 import { mediaHost } from './gate.ts';
 
 export type MediaRef = { kind: Attachment['kind']; directPath: string; key: string };
-export type Incoming = {
-  event: ChatEvent;
-  media?: MediaRef;
-  participant?: string;
-  alternate?: string;
-  targetAuthor?: string;
-};
-const handle = () => randomBytes(32).toString('base64url');
+export type Incoming = QueueIncoming<MediaRef>;
+export { user };
 
-// Device numbers do not identify different users. Never compare the digits
-// alone, because PN and LID are distinct namespaces.
-export function user(jid?: string | null): string | undefined {
-  const match = jid?.match(
-    /^(\d+)(?:_\d+)?(?::\d+)?@(s\.whatsapp\.net|c\.us|hosted|hosted\.lid|lid)$/,
-  );
-  if (!match) return;
-  return match[1] + (match[2]!.endsWith('lid') ? '@lid' : '@s.whatsapp.net');
-}
+const handle = () => randomBytes(32).toString('base64url');
 
 function unwrap(message?: WAMessageContent | null) {
   // normalizeMessageContent would erase the distinction between edits,

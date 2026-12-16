@@ -18,6 +18,7 @@ x-service: &service
 x-identity: &identity
   MODE: ${MODE:-demo}
   GROUP_ID: ${GROUP_ID:-}
+  WHATSAPP_TRANSPORT: ${WHATSAPP_TRANSPORT:-baileys}
 
 x-settings: &settings
   <<: *identity
