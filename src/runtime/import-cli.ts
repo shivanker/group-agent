@@ -1,7 +1,9 @@
+import { lstatSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { validOffset } from '../core/backfill.ts';
 import { endpoint, group, run } from './common.ts';
-import { importText } from './import.ts';
+import { importText, type MediaSource } from './import.ts';
 
 function options() {
   const { values } = parseArgs({
@@ -10,8 +12,11 @@ function options() {
       'include-overlaps': { type: 'boolean' },
       'month-first': { type: 'boolean' },
       'offset-minutes': { type: 'string', default: '0' },
+      media: { type: 'string' },
+      names: { type: 'boolean' },
     },
   });
+  if (values.media !== undefined && !lstatSync(values.media).isDirectory()) throw new Error();
   const offset = values['offset-minutes'];
   if (!/^[+-]?\d+$/.test(offset) || !validOffset(Number(offset))) throw new Error();
   return {
@@ -19,6 +24,24 @@ function options() {
     dayFirst: !values['month-first'],
     includeOverlaps: !!values['include-overlaps'],
     commit: !!values.commit,
+    names: !!values.names,
+    files: values.media === undefined ? undefined : mediaFiles(values.media),
+  };
+}
+
+// Only regular files directly inside the export folder, by the exact name the export gives.
+function mediaFiles(dir: string): MediaSource {
+  function path(name: string) {
+    if (!name || name === '.' || name === '..' || /[/\\\0]/.test(name)) return;
+    const file = join(dir, name);
+    return lstatSync(file, { throwIfNoEntry: false })?.isFile() ? file : undefined;
+  }
+  return {
+    size: (name) => {
+      const file = path(name);
+      return file ? lstatSync(file).size : undefined;
+    },
+    read: (name) => readFileSync(path(name)!),
   };
 }
 
@@ -42,7 +65,7 @@ run(async () => {
     settings = options();
   } catch {
     console.error(
-      'Expected [--month-first] [--offset-minutes=N] [--commit] [--include-overlaps]. N must be an integer from -720 to 840.',
+      'Expected [--month-first] [--offset-minutes=N] [--commit] [--include-overlaps] [--names] [--media=FOLDER]. N must be an integer from -720 to 840.',
     );
     process.exitCode = 2;
     return;

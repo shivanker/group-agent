@@ -1,4 +1,5 @@
 import { Memory } from '../core/memory/index.ts';
+import { importSpool } from '../core/media/spool.ts';
 import { coreServer } from '../core/server.ts';
 import { runWorkers } from '../core/worker.ts';
 import { remoteGate } from '../shared/gateway.ts';
@@ -30,6 +31,7 @@ run(async () => {
     fetchImportedLinks: flag('FETCH_IMPORTED_LINKS'),
     pages: features.pages,
   });
+  const spool = importSpool('/state/import-media');
   const server = coreServer(
     memory,
     group,
@@ -37,6 +39,7 @@ run(async () => {
     readSecret('import'),
     readSecret('members'),
     operatorToken(readSecret('operator'), group),
+    { gate: (trace) => remoteGate(gate, trace), spool },
   );
   await listenLocal(server, core.socketPath);
   const stop = new AbortController();
@@ -46,6 +49,7 @@ run(async () => {
       features,
       gate: (trace) => remoteGate(gate, trace),
       adapter: adapterClient(endpoint('adapter')),
+      spool,
     },
     stop.signal,
   );

@@ -5,7 +5,8 @@ export type MediaErrorCode =
   | 'timeout'
   | 'output_too_large'
   | 'tool_failed'
-  | 'tool_missing';
+  | 'tool_missing'
+  | 'missing';
 
 /**
  * A failure while processing media. The message is fixed per code and safe to store or show:

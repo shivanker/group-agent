@@ -7,8 +7,10 @@ import { answer, readInIsolation, type Features } from './answer.ts';
 import { consolidate } from './consolidate.ts';
 import { visibleText } from './evidence.ts';
 import { enrichAttachment, MediaError } from './media/index.ts';
+import type { Spool } from './media/spool.ts';
 import type { Job, Memory } from './memory/index.ts';
 import { maxAttempts } from './memory/store.ts';
+import { screen } from './redact.ts';
 
 export type { Adapter };
 function retryable(error: unknown) {
@@ -19,20 +21,26 @@ export type WorkerOptions = {
   features: Features;
   gate: (trace: string) => Gateway;
   adapter: Adapter;
+  /** Media uploaded with a chat export. Live media comes from the adapter. */
+  spool?: Spool;
 };
 export function traceFor(job: Job) {
   return createHash('sha256').update(job.event.eventId).digest('hex').slice(0, 32);
 }
 
 async function work(options: WorkerOptions, job: Job, trace: string) {
-  const { memory, features, adapter } = options;
+  const { memory, features, adapter, spool } = options;
   const gate = options.gate(trace);
   switch (job.kind) {
     case 'attachment': {
       const attachment = job.attachment!;
       if (attachment.kind === 'audio' && features.transcription === false)
         throw new MediaError('unsupported', 'Audio transcription disabled');
-      const bytes = await adapter.media(attachment.handle);
+      const imported = job.event.origin === 'import';
+      if (imported && !spool) throw new MediaError('missing', 'media is not available');
+      const bytes = imported
+        ? spool!.read(attachment.handle)
+        : await adapter.media(attachment.handle);
       if (!memory.current(job)) return;
       const result = await enrichAttachment(
         attachment,
@@ -41,12 +49,16 @@ async function work(options: WorkerOptions, job: Job, trace: string) {
         features.nativeVideoMaxBytes,
         features.transcription,
       );
-      memory.enrich(job, result.text, result.path);
+      // A transcript or a description can repeat a credential that was spoken or shown.
+      const text = await screen(result.text, gate);
+      if (!memory.current(job)) return;
+      memory.enrich(job, text, result.path);
+      if (imported) spool!.remove(attachment.handle);
       return;
     }
     case 'links': {
       const summary = await readInIsolation(gate, job.url!);
-      memory.enrich(job, summary, 'page');
+      memory.enrich(job, await screen(summary, gate), 'page');
       return;
     }
     case 'embed': {
