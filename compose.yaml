@@ -101,6 +101,25 @@ services:
           "fetch('http://127.0.0.1:'+process.env.VIEWER_PORT+'/api/meta').then(r=>process.exit(r.ok?0:1))",
         ]
 
+  playground:
+    <<: *service
+    build: { context: ., target: playground-demo }
+    networks: [sandbox]
+    dns: [127.0.0.1]
+    ports: ['127.0.0.1:4665:4665']
+    environment:
+      MODE: demo
+      VIEWER_PORT: '${VIEWER_PORT:-4663}'
+    healthcheck:
+      <<: *health
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:4665/api/meta').then(r=>process.exit(r.ok?0:1))",
+        ]
+
   baileys: &baileys
     <<: *service
     profiles: [baileys]
@@ -160,6 +179,9 @@ services:
       core: { condition: service_healthy }
 
 networks:
+  sandbox:
+    driver_opts:
+      com.docker.network.bridge.enable_icc: 'false'
   viewer:
     driver_opts:
       com.docker.network.bridge.enable_icc: 'false'

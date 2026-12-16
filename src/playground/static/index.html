@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Private playground · Group Agent</title>
+    <link rel="stylesheet" href="/app.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <nav aria-label="Group Agent">
+        <a id="viewer" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7" /></svg>
+          Request audit
+        </a>
+        <div class="brand">
+          <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+            <rect width="32" height="32" rx="8" />
+            <path d="M7 17h4l3-7 4 13 3-6h4" />
+          </svg>
+          Group Agent
+        </div>
+        <button type="button" id="lock" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="5" y="10" width="14" height="11" rx="2" />
+            <path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2" />
+          </svg>
+          Lock
+        </button>
+      </nav>
+    </header>
+    <main>
+      <div class="intro">
+        <div>
+          <div class="title">
+            <h1>Private playground</h1>
+            <span class="badge" id="mode" hidden></span>
+          </div>
+          <p>Test a direct question. Nothing is posted to WhatsApp.</p>
+        </div>
+        <button class="quiet" type="button" id="reset" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 4v6h6M3 10a9 9 0 1 1 1.6 7" />
+          </svg>
+          Reset
+        </button>
+      </div>
+      <noscript>Enable JavaScript to use the playground.</noscript>
+      <div id="startup">
+        <p id="loading" role="status">Loading playground…</p>
+        <button id="reload" type="button" hidden>Try again</button>
+      </div>
+      <form id="unlock" class="card" hidden autocomplete="off" method="post">
+        <h2>Unlock live history</h2>
+        <p>Enter the session key from your private terminal. Lock or reload to clear this tab.</p>
+        <label for="key">Playground key</label>
+        <input type="password" autocomplete="off" id="key" required spellcheck="false" />
+        <p class="error" role="alert" id="key-error"></p>
+        <button class="primary" type="submit">Unlock playground</button>
+      </form>
+      <div id="workspace" hidden>
+        <form id="compose" class="card" autocomplete="off" method="post">
+          <fieldset id="inputs">
+            <div class="row">
+              <h2><label for="question">Your question</label></h2>
+              <span class="count" id="length">0 / 8,000</span>
+            </div>
+            <textarea
+              id="question"
+              required
+              maxlength="8000"
+              rows="4"
+              placeholder="Ask about a plan, a decision or a message…"
+              spellcheck="false"
+              aria-describedby="length"
+            ></textarea>
+            <div id="quote" hidden>
+              <div class="row">
+                <strong id="quote-time"></strong>
+                <button class="quiet" type="button" id="unquote" aria-label="Remove quoted message">
+                  Remove
+                </button>
+              </div>
+              <p id="quote-text" class="verbatim"></p>
+            </div>
+            <ul id="files" aria-label="Attached files"></ul>
+            <div class="actions">
+              <button type="button" id="pick" aria-haspopup="dialog">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    d="M4 5h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H9l-6 4V6a1 1 0 0 1 1-1ZM8 10h8m-8 4h5"
+                  />
+                </svg>
+                <span>Quote message</span>
+              </button>
+              <button type="button" id="attach" aria-describedby="limits media-label">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    d="m21 11-9 9a6 6 0 0 1-8.5-8.5l9-9a4 4 0 0 1 5.7 5.7l-9 9a2 2 0 0 1-2.8-2.8L15 6"
+                  />
+                </svg>
+                Attach files
+              </button>
+              <input
+                type="file"
+                id="upload"
+                hidden
+                multiple
+                accept=".jpg,.jpeg,.png,.gif,.webp,.mp4,.mov,.webm,.3gp,.ogg,.opus,.mp3,.m4a,.wav,.aac,.flac,.amr"
+              />
+            </div>
+            <p id="limits" class="hint">
+              Images, GIFs, videos or voice notes · 4 files, 20 MiB total
+            </p>
+            <p class="hint" id="media-label"></p>
+            <p class="error" id="file-error" role="alert"></p>
+            <section id="examples" hidden aria-labelledby="examples-title">
+              <h3 id="examples-title">Try an example</h3>
+              <button type="button">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="3" y="5" width="18" height="16" rx="2" />
+                  <path d="M7 3v4m10-4v4M3 10h18m-14 5h3" /></svg
+                >When is the release?
+              </button>
+              <button type="button">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z" />
+                  <circle cx="12" cy="10" r="3" /></svg
+                >Where are we meeting?
+              </button>
+              <button type="button">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    d="M21 12A9 9 0 1 1 12 3a4 4 0 0 0 5 5 4 4 0 0 0 4 4ZM8 10v1m5 4v1m-5-1v1"
+                  /></svg
+                >Who is bringing snacks?
+              </button>
+              <p class="hint">
+                The demo uses synthetic messages and gives repeatable answers offline.
+              </p>
+            </section>
+            <div class="run">
+              <label for="model">Model</label>
+              <select id="model"></select>
+              <label id="permission" hidden>
+                <input type="checkbox" id="consent" />
+                <span
+                  >For this run, I agree to share my question, group context and attached files with
+                  model providers and incur usage costs.</span
+                >
+              </label>
+              <button type="submit" class="primary" id="generate">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M4 20h4L21 7l-4-4L4 16v4Zm10-14 4 4M4 5h5M6.5 2.5v5M15 20h6" />
+                </svg>
+                <span>Generate draft</span>
+              </button>
+            </div>
+            <p class="error" id="run-error" role="alert"></p>
+          </fieldset>
+        </form>
+
+        <section id="draft" class="card" aria-labelledby="draft-title">
+          <div class="row">
+            <h2 id="draft-title" tabindex="-1">Draft reply</h2>
+            <span id="cost" hidden></span>
+          </div>
+          <div id="empty">
+            <svg class="art" viewBox="0 0 200 146" aria-hidden="true">
+              <circle class="halo" cx="100" cy="73" r="69" />
+              <g transform="rotate(-10 92 65)">
+                <path
+                  class="paper"
+                  d="M46 26h83a11 11 0 0 1 11 11v48a11 11 0 0 1-11 11H64l-20 14v-15a11 11 0 0 1-9-11V37a11 11 0 0 1 11-11Z"
+                />
+                <path class="ink" d="M54 45h60M54 58h36M54 71h13" />
+              </g>
+              <path
+                class="bubble"
+                d="M91 64h59a12 12 0 0 1 12 12v27a12 12 0 0 1-11 12v14l-19-14H91a12 12 0 0 1-12-12V76a12 12 0 0 1 12-12Z"
+              />
+              <g class="dots">
+                <circle cx="105" cy="90" r="4" />
+                <circle cx="121" cy="90" r="4" />
+                <circle cx="137" cy="90" r="4" />
+              </g>
+              <path
+                class="spark"
+                d="M165 21q0 14 13 14-13 0-13 14 0-14-13-14 13 0 13-14ZM23 82v12m-6-6h12"
+              />
+            </svg>
+            <h3 id="empty-title">Your draft will appear here</h3>
+            <p id="empty-hint">
+              Generate a draft to review its citations, retrieved messages and tool calls.
+            </p>
+          </div>
+          <div id="result" hidden>
+            <div class="row">
+              <p id="used-model" class="hint"></p>
+              <button type="button" class="quiet" id="change">Change model</button>
+            </div>
+            <p class="verbatim" id="answer" dir="auto"></p>
+            <section aria-labelledby="citations-title">
+              <h3 id="citations-title">Citations</h3>
+              <ul id="citations"></ul>
+            </section>
+            <details open>
+              <summary>Retrieved messages <span class="count" id="evidence-count"></span></summary>
+              <ul id="evidence"></ul>
+            </details>
+            <details>
+              <summary>Tool calls <span class="count" id="tools-count"></span></summary>
+              <ol id="tools"></ol>
+            </details>
+            <details open hidden id="media-section">
+              <summary>Attachment details <span class="count" id="media-count"></span></summary>
+              <ul id="media"></ul>
+            </details>
+          </div>
+        </section>
+      </div>
+      <p id="status" class="sr-only" role="status"></p>
+    </main>
+    <dialog id="picker" aria-labelledby="pick-title">
+      <div class="row">
+        <h2 id="pick-title">Quote a message</h2>
+        <button type="button" class="quiet" id="close">Close</button>
+      </div>
+      <form id="search" role="search" autocomplete="off" method="post">
+        <input
+          id="query"
+          type="search"
+          maxlength="256"
+          aria-label="Search messages"
+          placeholder="Search group history"
+          spellcheck="false"
+          autofocus
+        />
+        <button type="submit" class="primary">Search</button>
+      </form>
+      <div class="row">
+        <p id="search-status" role="status"></p>
+        <button type="button" class="quiet" id="recent">Recent</button>
+      </div>
+      <ul id="messages" aria-label="Messages"></ul>
+    </dialog>
+  </body>
+</html>

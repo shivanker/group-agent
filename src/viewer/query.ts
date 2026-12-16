@@ -1,6 +1,6 @@
 import type { AuditRecord } from '../shared/audit.ts';
 
-export const COMPONENTS = ['core', 'adapter', 'gate'] as const;
+export const COMPONENTS = ['core', 'adapter', 'gate', 'playground'] as const;
 export const DECISIONS = ['allowed', 'blocked', 'failed'] as const;
 
 export const DEFAULT_LIMIT = 100;

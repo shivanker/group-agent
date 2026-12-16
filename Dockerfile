@@ -50,11 +50,26 @@ with open('/inbound-only.bpf', 'wb') as output:
     policy.export_bpf(output)
 PYFILTER
 
+FROM media AS playground
+COPY --chmod=u=rwX,go=rX src/shared src/shared
+COPY --chmod=u=rwX,go=rX src/core/memory src/core/memory
+COPY --chmod=u=rwX,go=rX src/core/media src/core/media
+COPY --chmod=u=rwX,go=rX src/core/answer.ts src/core/evidence.ts src/core/
+COPY --chmod=u=rwX,go=rX src/playground src/playground
+COPY --chmod=u=rwX,go=rX src/runtime/common.ts src/runtime/bridge.ts src/runtime/playground.ts src/runtime/
+USER node
+CMD ["src/runtime/playground.ts"]
+
+FROM playground AS playground-demo
+COPY --from=viewer-filter /inbound-only.bpf /
+ENTRYPOINT ["setpriv", "--no-new-privs", "--seccomp-filter", "/inbound-only.bpf", "node"]
+CMD ["src/runtime/playground.ts"]
+
 FROM base AS viewer
 COPY --from=viewer-filter /inbound-only.bpf /
 ENTRYPOINT ["setpriv", "--no-new-privs", "--seccomp-filter", "/inbound-only.bpf", "node"]
 COPY --chmod=u=rwX,go=rX src/viewer src/viewer
-COPY --chmod=u=rwX,go=rX src/runtime/viewer.ts src/runtime/
+COPY --chmod=u=rwX,go=rX src/runtime/bridge.ts src/runtime/viewer.ts src/runtime/
 USER node
 CMD ["src/runtime/viewer.ts"]
 

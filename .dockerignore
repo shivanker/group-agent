@@ -9,3 +9,6 @@
 !src/viewer/static/favicon.svg
 !packages/baileys/package.json
 !packages/baileys/src/*.ts
+!src/playground/static/index.html
+!src/playground/static/app.js
+!src/playground/static/app.css
