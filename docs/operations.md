@@ -86,9 +86,9 @@ Use the [live viewer](http://127.0.0.1:4664/) on the server. From a second conse
 
 The runtime checks the age of live tags and spends a reply handle at most once within ten minutes. It cannot guarantee delivery. A late tag, a tag edited or revoked before dispatch, an ambiguous send or missing protocol metadata can produce silence. The adapter depends on the installed Baileys version. Live server behavior and device-specific delivery require this smoke test.
 
-## Optional text history
+## Optional history
 
-Use the text-only export for the configured group. Exports do not reliably identify the originating group. The operator chooses the file. Keep it outside Git. Supply uncompressed UTF-8 text of at most 32 MiB as a file or on standard input. Start the core and gate first. Relative paths are resolved from the directory where you ran the command.
+Use an export of the configured group, either the text file alone or the extracted folder with its media. Exports do not reliably identify the originating group. The operator chooses the file. Keep it outside Git. Supply uncompressed UTF-8 text of at most 32 MiB as a file or on standard input. Start the core and gate first. Relative paths are resolved from the directory where you ran the command.
 
 ```sh
 ./agent import /private/path/chat.txt --offset-minutes=0
@@ -97,9 +97,26 @@ Use the text-only export for the configured group. Exports do not reliably ident
 ./agent import --offset-minutes=0 --commit < /private/path/chat.txt
 ```
 
+To include media and sender names, extract the archive and give the folder that holds `_chat.txt`:
+
+```sh
+./agent import /private/path/export-folder --names --offset-minutes=0
+./agent import /private/path/export-folder --names --offset-minutes=0 --commit
+```
+
+The folder is mounted read-only into the import tool. Voice notes and other audio, images, videos and PDFs named in the text are attached to their messages and processed like live media. Other file types are skipped, as is any file over 56 MiB, and the preview counts them in a warning. The core holds each file under `data/<mode>/core/import-media/` only until its text is stored. A file whose processing failed stays there for `./agent retry-failed`. Import media in the first pass: a message that was already imported as text is a duplicate afterwards and does not gain its attachments.
+
+`--names` stores the display name the export shows for each sender, in a table apart from the messages, and models then see that name instead of an internal label. A sender shown as a phone number gets no name. When an imported message repeats a live message from the same minute, and only one person wrote that text then, the live sender gets the same name. Someone who has not written since the agent joined is linked the next time a newer export is imported.
+
 The first command previews without writes or provider requests. Set `--month-first` for month/day dates. Use an integer offset in minutes east of UTC from −720 to 840, such as `--offset-minutes=330`. The default is zero (UTC). It is fixed for the whole file. Check daylight-saving transitions and localized formats manually. The parser handles common Android and iOS formats, with English heuristics for system notices and missing media. Pasted chat-like lines can look like new messages. Names in an export cannot reliably be matched to live senders.
 
-Reruns with identical text and date settings deduplicate by stable IDs. Similar text within one minute of a live original is flagged and skipped unless `--include-overlaps` is specified. Commits are incremental. After interruption rerun the same command. Historical tags cannot trigger replies or create standing instructions. Even with historical page reads disabled, committed messages can be embedded and summarized. An exact shared URL can be cited back to the group.
+Reruns with identical text and date settings deduplicate by stable IDs. Similar text within one minute of a live original is flagged and skipped unless `--include-overlaps` is specified. Commits are incremental. After interruption rerun the same command. Historical tags cannot trigger replies or create standing instructions. Even with historical page reads disabled, committed messages can be screened for credentials, embedded and summarized. An exact shared URL can be cited back to the group.
+
+## Credentials shared in the group
+
+Before the core stores a live or imported message, it replaces credentials in the text with `[credential removed]`. Well-known key formats are removed by pattern. Text that looks as if it could hold a secret (words such as password, PIN or code, a long mix of letters and digits, or a short standalone number) is sent once to the quick model, which names the substrings to remove. Transcripts, image and document descriptions and page summaries go through the same check before they are stored. If the model's answer cannot be applied twice in a row, the whole text is stored as withheld. If the provider cannot be reached, the message is not stored and delivery or the import is retried.
+
+This lowers the chance that a shared password ends up in search, notes or an answer. It is not a guarantee. The quick model's provider still receives the text that is screened and the files that are described. A secret written without any hint, such as a bare word sent after a question, passes through. The adapter's queue and WhatsApp itself keep the original message.
 
 ## Private viewer access
 
