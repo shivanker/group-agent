@@ -136,14 +136,22 @@ export function readiness(mode: Mode, config: Record<string, string>): string[] 
     for (const dir of [...persistent, ...ipc])
       add(checkPrivate(`data/${mode}/${dir}`, 'directory'));
   if (parents('secrets')) {
+    const seen = new Set<string>();
     for (const name of serviceSecrets) {
       const path = `secrets/${mode}/${name}`;
-      add(
-        checkPrivate(path, 'file') ??
-          (/^[a-f0-9]{64}$/.test(read(path))
-            ? undefined
-            : `${path} must hold one 64-character lowercase hex secret. Restore it from a backup. Setup preserves existing secrets.`),
-      );
+      const issue = checkPrivate(path, 'file');
+      if (issue) {
+        add(issue);
+        continue;
+      }
+      const key = read(path);
+      if (!/^[a-f0-9]{64}$/.test(key))
+        add(
+          `${path} must hold one 64-character lowercase hex secret. Restore it from a backup. Setup preserves existing secrets.`,
+        );
+      else if (seen.has(key))
+        add(`${path} must have a distinct service secret. Restore the original from a backup.`);
+      seen.add(key);
     }
     for (const name of providers) {
       const path = `secrets/${mode}/${name}`;

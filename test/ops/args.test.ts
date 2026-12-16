@@ -13,7 +13,7 @@ test('operations default to live, changes need explicit flags and paired devices
   );
   assert.equal(parseCommand(['import', '--', '--commit'])?.values.commit, undefined);
   assert.equal(parseCommand(['retry-failed', '--kind', 'embed', '--commit'])?.values.commit, true);
-  for (const args of [[], ['help'], ['--help'], ['import', '--help']])
+  for (const args of [[], ['--demo'], ['help'], ['--help'], ['import', '--help']])
     assert.equal(parseCommand(args), undefined);
 });
 
@@ -36,7 +36,6 @@ test('refuse ambiguous input or unsupported operations before doing any work', (
     'restore backup --commit --commit',
     'toString',
     '__proto__',
-    '--demo',
     'start --unknown',
   ]) {
     assert.throws(() => parseCommand(arg.split(' ')), arg);

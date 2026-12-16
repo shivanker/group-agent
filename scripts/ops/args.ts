@@ -74,7 +74,8 @@ export function parseCommand(args: string[]) {
   }
   const { values, positionals, tokens } = parsed;
   const [name, argument] = positionals;
-  if (values.help || name === 'help' || args.length === 0) return;
+  if (values.help || name === 'help' || args.length === 0 || (args.length === 1 && values.demo))
+    return;
   const invalid = () =>
     new OperatorError('Invalid command or arguments. Run ./agent --help for usage.');
   if (!name || !Object.hasOwn(commands, name)) throw invalid();

@@ -175,3 +175,12 @@ test('readiness reports invalid settings and unsafe storage without values', { s
     ['Missing secrets. Run setup for this mode.', 'Missing secrets/demo. Run setup for this mode.'],
   );
 });
+
+test('operator access requires a unique credential without printing its value', { skip }, (t) => {
+  const { check, write } = fixture(t, 'demo');
+  write('import', secret);
+  write('operator', secret);
+  const issues = check().join('\n');
+  assert.match(issues, /operator must have a distinct/);
+  assert(!issues.includes(secret));
+});

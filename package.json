@@ -12,7 +12,7 @@
   ],
   "scripts": {
     "demo": "node scripts/demo.ts",
-    "demo:stop": "node scripts/demo.ts stop",
+    "demo:stop": "node scripts/agent.ts --demo stop",
     "verify:compose": "node scripts/demo.ts verify",
     "setup:live": "node scripts/agent.ts setup",
     "benchmark": "node scripts/benchmark.ts",
