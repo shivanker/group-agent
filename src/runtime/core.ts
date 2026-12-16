@@ -2,6 +2,7 @@ import { Memory } from '../core/memory/index.ts';
 import { coreServer } from '../core/server.ts';
 import { runWorkers } from '../core/worker.ts';
 import { remoteGate } from '../shared/gateway.ts';
+import { operatorToken } from '../shared/operator.ts';
 import { nativeVideoLimit, resolvePresets } from '../shared/presets.ts';
 import { listenLocal } from '../shared/rpc.ts';
 import { adapterClient } from './adapter.ts';
@@ -33,7 +34,7 @@ run(async () => {
     core.token,
     readSecret('import'),
     readSecret('members'),
-    readSecret('operator'),
+    operatorToken(readSecret('operator'), group),
   );
   await listenLocal(server, core.socketPath);
   const stop = new AbortController();
