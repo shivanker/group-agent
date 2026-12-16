@@ -44,6 +44,7 @@ export function find(
   vector: number[] | undefined,
   limit: number,
   model: string,
+  includeNeighbors = true,
 ): string[] {
   if (!Number.isSafeInteger(limit) || limit <= 0) return [];
   // Never interpret user input as FTS operators or column names.
@@ -69,7 +70,7 @@ export function find(
     list.forEach((id, i) => scores.set(id, (scores.get(id) ?? 0) + 1 / (60 + i + 1)));
   }
   const ranked = [...scores.keys()].sort((a, b) => scores.get(b)! - scores.get(a)!);
-  if (!ranked.length) return [];
+  if (!ranked.length || !includeNeighbors) return ranked.slice(0, limit);
   // Reserve some room for context, keeping primary hits first.
   const hits = ranked.slice(0, Math.min(limit, Math.max(2, Math.ceil(limit / 2))));
   const results = new Set(hits);

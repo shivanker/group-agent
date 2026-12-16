@@ -7,11 +7,13 @@ import {
   type ChatEvent,
 } from '../../shared/event.ts';
 import { postedUrls } from '../../shared/links.ts';
-import { projectNotes, readNotes, saveNotes, type Note } from './notes.ts';
+import { projectNotes, saveNotes, type Note } from './notes.ts';
 import { jobSummary, retryFailed, type RetryRequest } from './operator.ts';
-import { find, indexPassage, unitVector } from './search.ts';
+import { MemoryReader, type Passage } from './reader.ts';
+import { indexPassage, unitVector } from './search.ts';
 import { contextRetryMs, maxAttempts, openStore, transaction, type Options } from './store.ts';
 
+export { MemoryReader, openReader, type Passage } from './reader.ts';
 export type { Note };
 
 export type Job = {
@@ -24,36 +26,27 @@ export type Job = {
   generation: number;
 };
 
-export type Passage = {
-  event: ChatEvent;
-  derived: { text: string; path: string }[];
-  pending: number;
-  failed: number;
-};
-
 function normalize(text: string) {
   return text.trim().replace(/\s+/gu, ' ');
 }
 
-export class Memory {
+export class Memory extends MemoryReader {
   readonly #db: DatabaseSync;
   readonly #options: Options;
   #refreshNotes = false;
 
   constructor(options: Options) {
-    this.#options = { ...options };
     id.parse(options.groupId);
-    this.#db = openStore(this.#options);
+    const db = openStore(options);
+    super(db, options.embeddings ? (options.embeddingModel ?? 'default') : undefined);
+    this.#db = db;
+    this.#options = { ...options };
     try {
       projectNotes(this.#db, options.dataDir);
     } catch (error) {
       this.close();
       throw error;
     }
-  }
-
-  close(): void {
-    this.#db.close();
   }
 
   // Only a live claim can register dependencies. A late tool result from
@@ -195,10 +188,6 @@ export class Memory {
     return accepted;
   }
 
-  notes(): Note[] {
-    return readNotes(this.#db);
-  }
-
   putNote(note: Note): void {
     this.putNotes([note]);
   }
@@ -322,40 +311,6 @@ export class Memory {
       .run(unit, this.#options.embeddingModel ?? 'default', job.event.eventId);
   }
 
-  search(query: string, vector?: number[], limit = 12): Passage[] {
-    return find(
-      this.#db,
-      query,
-      this.#options.embeddings ? vector : undefined,
-      limit,
-      this.#options.embeddingModel ?? 'default',
-    ).map((id) => this.get(id)!);
-  }
-
-  get(messageId: string): Passage | undefined {
-    const row = this.#db.prepare('SELECT id,payload FROM active WHERE message_id=?').get(messageId);
-    if (!row) return;
-    const passage: Passage = {
-      event: JSON.parse(String(row.payload)),
-      derived: [],
-      pending: 0,
-      failed: 0,
-    };
-    const items = this.#db
-      .prepare(
-        `SELECT status,text,path FROM jobs
-      WHERE source=? AND kind IN ('attachment','links') ORDER BY id`,
-      )
-      .all(row.id!);
-    for (const item of items) {
-      if (item.status === 'queued' || item.status === 'running') passage.pending++;
-      if (item.status === 'failed') passage.failed++;
-      if (typeof item.text === 'string')
-        passage.derived.push({ text: item.text, path: String(item.path) });
-    }
-    return passage;
-  }
-
   // Anchor each periodic pass to its own ingestion batch. A backlog must
   // not make every consolidation job repeatedly read the last 20 messages.
   through(eventId: string, limit: number): Passage[] {
@@ -371,13 +326,5 @@ export class Memory {
 
   seen(eventId: string): boolean {
     return !!this.#db.prepare('SELECT 1 FROM events WHERE event_id=?').get(eventId);
-  }
-
-  recent(limit: number): Passage[] {
-    if (!Number.isSafeInteger(limit) || limit <= 0) return [];
-    return this.#db
-      .prepare(`SELECT message_id FROM active ORDER BY timestamp DESC,message_id DESC LIMIT ?`)
-      .all(limit)
-      .map((row) => this.get(String(row.message_id))!);
   }
 }

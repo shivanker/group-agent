@@ -27,6 +27,12 @@ export type Options = {
   transcription?: boolean;
 };
 
+export function verifyGroup(db: DatabaseSync, groupId: string): void {
+  if (db.prepare('SELECT group_id FROM config').get()?.group_id !== groupId) {
+    throw new Error('Memory belongs to a different group');
+  }
+}
+
 export function openStore({
   dataDir,
   groupId,
@@ -58,9 +64,7 @@ export function openStore({
         ) STRICT;
       `);
       db.prepare('INSERT OR IGNORE INTO config(singleton, group_id) VALUES (1, ?)').run(groupId);
-      if (db.prepare('SELECT group_id FROM config').get()?.group_id !== groupId) {
-        throw new Error('Memory belongs to a different group');
-      }
+      verifyGroup(db, groupId);
       db.exec(`
         CREATE TABLE IF NOT EXISTS events (
           id INTEGER PRIMARY KEY,
