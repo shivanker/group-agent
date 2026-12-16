@@ -132,6 +132,8 @@ Optional. An answer to a tagged question can then read the listed repositories: 
 
 Every group member can ask for anything the token can read in those repositories, and the answer model receives it. Each request appears in the viewer under the provider `github`. Clear `GITHUB_REPOS` and restart to switch lookups off.
 
+To let the agent explain itself, list this project's repository, `shivanker/group-agent`. The agent is told that the repository holds its own source code. Asked what it can do, how it works or why it did something, it reads the README, this guide or the code before it answers. It reads the default branch, which can be newer than the checkout you run. The repository is public, so any GitHub token can read it.
+
 ## Scheduled tasks
 
 Optional. A member can then tag the agent to ask for a reminder, a follow-up or a repeating check, such as “remind us tomorrow at 9 to send the invoice”, “in two hours tell me whether the build passed” or “every weekday at 10, post the open pull requests, but only if there are any”. The agent confirms what it planned and the reply ends with a line that states the time, for example `⏰ Thu 2026-12-17 09:00 Europe/Berlin`. At that time it posts its message as a reply to the request. This is the only way it speaks without a fresh tag or reply. Read [what changes](../SECURITY.md#who-can-connect-to-what) first.

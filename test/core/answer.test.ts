@@ -371,6 +371,7 @@ test('a repository lookup is cited by reference and stays off without configured
     complete: async ({ prompt }) => {
       const context = JSON.parse(prompt);
       assert.deepEqual(context.github, ['acme/widgets']);
+      assert.equal('yourCode' in context, false);
       if (turn++ === 0)
         return '{"action":"github","repo":"acme/widgets","query":"issues","text":"login"}';
       const result = context.history[0].result;
@@ -400,6 +401,39 @@ test('a repository lookup is cited by reference and stays off without configured
   });
   assert.equal(await answer(memory, memory.claim()!, off, features), 'I cannot check that.');
   assert.equal(lookups.length, 1);
+});
+
+test('the agent is told which listed repository holds its own source code', async (t) => {
+  const memory = memoryFor(t);
+  memory.ingest(question(1, '@123456789 what can you do?'));
+  let turn = 0;
+  const gate = fakeGate({
+    github: async (request) => {
+      assert.deepEqual(request, {
+        repo: 'Shivanker/Group-Agent',
+        query: 'file',
+        path: 'README.md',
+      });
+      return { path: 'README.md', text: 'Answers when directly tagged.' };
+    },
+    complete: async ({ system, prompt }) => {
+      const context = JSON.parse(prompt);
+      assert.match(system, /"yourCode" names one of these repositories, it holds your own source/);
+      assert.equal(context.yourCode, 'Shivanker/Group-Agent');
+      if (turn++ === 0)
+        return JSON.stringify({
+          action: 'github',
+          repo: context.yourCode,
+          query: 'file',
+          path: 'README.md',
+        });
+      assert.match(context.history[0].result, /Answers when directly tagged/);
+      return '{"action":"answer","text":"I answer when you tag me."}';
+    },
+  });
+  const enabled = { ...features, github: ['acme/widgets', 'Shivanker/Group-Agent'] };
+  assert.equal(await answer(memory, memory.claim()!, gate, enabled), 'I answer when you tag me.');
+  assert.equal(turn, 2);
 });
 
 test('a saved persona preference is pinned for later answers, and an answer without notes saves nothing', async (t) => {

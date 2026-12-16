@@ -2,6 +2,9 @@ import { z } from 'zod';
 
 const repository = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
 
+/** Where this project is published. Listed in GITHUB_REPOS, it lets the agent read how it works. */
+export const sourceRepo = 'shivanker/group-agent';
+
 /** GITHUB_REPOS holds comma-separated owner/name repositories. Blank disables lookups. */
 export function parseRepos(raw = ''): string[] {
   const repos = raw
