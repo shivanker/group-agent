@@ -78,7 +78,7 @@ test('only a direct explicit instruction writes a cited note, subsequent questio
   const tag = question(2, '@123456789 remember this: Follow the schedule.');
   memory.ingest(tag);
   const job = memory.claim()!;
-  assert.match(await answer(memory, job, fakeGate(), features), /Saved/);
+  assert.match(await answer(memory, job, fakeGate(), features), /Noted/);
   memory.finish(job);
   assert.deepEqual(memory.notes()[0]?.sourceIds, [tag.messageId]);
   memory.ingest(question(3, 'What was saved?'));
@@ -360,4 +360,27 @@ test('a repository lookup is cited by reference and stays off without configured
   });
   assert.equal(await answer(memory, memory.claim()!, off, features), 'I cannot check that.');
   assert.equal(lookups.length, 1);
+});
+
+test('"from now on" saves a persona preference, but a question that starts that way is answered', async (t) => {
+  const memory = memoryFor(t);
+  memory.ingest(question(1, '@123456789 from now on, sign off with a cheer'));
+  const saved = memory.claim()!;
+  assert.match(await answer(memory, saved, fakeGate(), features), /Noted/);
+  memory.finish(saved);
+  assert.deepEqual(
+    memory.notes().map((note) => [note.category, note.text]),
+    [['instructions', 'sign off with a cheer']],
+  );
+  memory.ingest(question(2, '@123456789 from now on, who owns the release?'));
+  const gate = fakeGate({
+    complete: async ({ prompt, system }) => {
+      // The saved preference reaches the model as a pinned note, and the prompt says what it is for.
+      assert.equal(JSON.parse(prompt).notes[0].text, 'sign off with a cheer');
+      assert.match(system, /shape your persona/);
+      return '{"action":"answer","text":"Nobody yet. Go team!"}';
+    },
+  });
+  assert.equal(await answer(memory, memory.claim()!, gate, features), 'Nobody yet. Go team!');
+  assert.equal(memory.notes().length, 1);
 });
