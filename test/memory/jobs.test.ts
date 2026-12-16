@@ -7,6 +7,49 @@ import { test } from 'node:test';
 import { Memory } from '../../src/core/memory/index.ts';
 import { event, fixture, pdf, tag } from './fixtures.ts';
 
+test('direct tags only keeps text local and schedules only the tag and its own media', (t) => {
+  const { db } = fixture(t, { directTagsOnly: true, embeddings: true, fetchImportedLinks: true });
+  const content = { text: 'See https://example.org', attachments: [pdf] };
+  for (let n = 1; n <= 20; n++) db.ingest(event(n, content));
+  db.ingest(event(21, { ...content, ...tag, origin: 'history' }));
+  db.ingest(event(22, { ...content, ...tag, forwarded: true }));
+  db.ingest(event(23, { ...content, ...tag, fromMe: true }));
+  db.ingest(event(24, { ...content, quotedId: 'm21' }));
+  db.ingest(event(25, { ...content, ...tag, replyHandle: undefined }));
+  assert.equal(db.get('m21')?.event.text, content.text);
+  assert.deepEqual(db.jobs().counts, []);
+  db.ingest(event(26, { ...content, ...tag, quotedId: 'm21', timestamp: Date.now() }));
+  assert.equal(db.claim('reply'), undefined);
+  const media = db.claim('background')!;
+  assert.equal(media.kind, 'attachment');
+  assert.equal(media.event.messageId, 'm26');
+  db.finish(media);
+  const reply = db.claim()!;
+  assert.equal(reply.kind, 'reply');
+  assert.equal(reply.event.messageId, 'm26');
+  db.finish(reply);
+  assert.equal(db.claim(), undefined);
+});
+
+test('switching to direct tags only suppresses backlog, interrupted jobs and operator retries', (t) => {
+  const { db, options, open } = fixture(t, { embeddings: true });
+  for (let n = 1; n <= 20; n++)
+    db.ingest(event(n, { text: 'https://example.org', attachments: [pdf] }));
+  db.fail(db.claim()!, 'timeout', false);
+  assert.ok(db.claim());
+  assert.equal(db.jobs().retryable, 1);
+  db.ingest(event(21, { ...tag, timestamp: Date.now(), attachments: [pdf] }));
+  options.directTagsOnly = true;
+  const restarted = open();
+  assert.equal(restarted.retryFailed({ commit: true }).retried, 0);
+  const media = restarted.claim()!;
+  assert.equal(media.event.messageId, 'm21');
+  assert.equal(media.kind, 'attachment');
+  restarted.finish(media);
+  assert.equal(restarted.claim()?.kind, 'reply');
+  assert.equal(restarted.claim(), undefined);
+});
+
 test('one private store per group, one worker, resumable claims and no duplicate replies', (t) => {
   const { db, options, open, close } = fixture(t);
   assert.throws(() => db.ingest(event(1, { groupId: 'wrong' })), /group/);

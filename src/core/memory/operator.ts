@@ -10,7 +10,7 @@ const current = 'FROM jobs j JOIN active e ON e.id=j.source';
 // A missing media handle or malformed input needs a new source. Keep
 // configuration-dependent failures retryable once the operator fixes them.
 const terminal = "'too_large','malformed','output_too_large','rpc_410','rpc_413'";
-const eligible = `j.status='failed' AND j.kind=coalesce($kind,j.kind)
+const eligible = `NOT $directTagsOnly AND j.status='failed' AND j.kind=coalesce($kind,j.kind)
   AND coalesce(j.reason,'') NOT IN (${terminal}) AND (
   j.kind='consolidate'
   OR (j.kind='embed' AND $embeddings)
@@ -23,6 +23,7 @@ const eligible = `j.status='failed' AND j.kind=coalesce($kind,j.kind)
 function filters(options: Options, kind?: RetryRequest['kind']) {
   return {
     $kind: kind ?? null,
+    $directTagsOnly: Number(!!options.directTagsOnly),
     $embeddings: Number(options.embeddings),
     $transcription: Number(options.transcription !== false),
     $pages: Number(options.pages !== false),

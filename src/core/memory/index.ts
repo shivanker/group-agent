@@ -143,12 +143,14 @@ export class Memory extends MemoryReader {
       }
       db.prepare('UPDATE events SET head=1 WHERE id=?').run(source);
       if (kind === 'delete') {
-        if (invalidated)
+        if (invalidated && !this.#options.directTagsOnly)
           db.exec(`INSERT INTO jobs(source,kind,priority)
           SELECT id,'consolidate',2 FROM active ORDER BY timestamp DESC,message_id DESC LIMIT 1`);
         return true;
       }
       indexPassage(db, source, event.text);
+      const canReply = isDirectTag(event) && !!event.replyHandle;
+      if (this.#options.directTagsOnly && !canReply) return true;
       const add = (
         job: Job['kind'],
         attachment: number | null = null,
@@ -163,8 +165,9 @@ export class Memory extends MemoryReader {
           url,
         );
       };
-      if (isDirectTag(event) && event.replyHandle) add('reply');
+      if (canReply) add('reply');
       event.attachments.forEach((_, index) => add('attachment', index));
+      if (this.#options.directTagsOnly) return true;
       if (
         this.#options.pages !== false &&
         !event.fromMe &&

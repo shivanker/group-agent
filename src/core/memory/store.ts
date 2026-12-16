@@ -20,6 +20,7 @@ export const contextRetryMs = [1000, 4000] as const;
 export type Options = {
   dataDir: string;
   groupId: string;
+  directTagsOnly?: boolean;
   embeddings: boolean;
   embeddingModel?: string;
   fetchImportedLinks: boolean;
@@ -36,6 +37,7 @@ export function verifyGroup(db: DatabaseSync, groupId: string): void {
 export function openStore({
   dataDir,
   groupId,
+  directTagsOnly,
   embeddings,
   fetchImportedLinks,
   pages = true,
@@ -148,6 +150,14 @@ export function openStore({
           .some((row) => row.name === 'generation')
       )
         db.exec('ALTER TABLE jobs ADD COLUMN generation INTEGER NOT NULL DEFAULT 0');
+      // A switch to direct tags must not resume earlier background work.
+      if (directTagsOnly)
+        db.exec(`UPDATE jobs SET status='cancelled',reason='Direct tags only'
+          WHERE status='queued' AND kind!='reply' AND NOT (
+            kind='attachment' AND EXISTS (
+              SELECT 1 FROM jobs r WHERE r.source=jobs.source AND r.kind='reply' AND r.status='queued'
+            )
+          )`);
       if (!embeddings)
         db.exec(`UPDATE jobs SET status='cancelled',reason='Embeddings disabled'
         WHERE status='queued' AND kind='embed'`);

@@ -10,11 +10,12 @@ import { demo, endpoint, flag, group, onShutdown, readSecret, run } from './comm
 
 run(async () => {
   const config = resolvePresets(process.env);
+  const directTagsOnly = flag('DIRECT_TAGS_ONLY');
   const features = {
-    embeddings: config.embedding !== null,
+    embeddings: !directTagsOnly && config.embedding !== null,
     transcription: config.transcription !== null,
-    pages: flag('READ_PAGES'),
-    webSearch: flag('WEB_SEARCH'),
+    pages: !directTagsOnly && flag('READ_PAGES'),
+    webSearch: !directTagsOnly && flag('WEB_SEARCH'),
     nativeVideoMaxBytes: nativeVideoLimit(config),
   };
   const gate = endpoint('gate-core'),
@@ -22,6 +23,7 @@ run(async () => {
   const memory = new Memory({
     dataDir: '/state',
     groupId: group,
+    directTagsOnly,
     embeddings: features.embeddings,
     transcription: features.transcription,
     embeddingModel: demo ? 'offline' : (config.embedding ?? undefined),

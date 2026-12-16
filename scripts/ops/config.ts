@@ -15,6 +15,7 @@ const defaults: Record<string, string> = {
   QUICK_MODEL: 'latest',
   TRANSCRIPTION_MODEL: 'gpt-transcribe',
   EMBEDDING_MODEL: 'text-embedding-3-small',
+  DIRECT_TAGS_ONLY: 'false',
   READ_PAGES: 'true',
   WEB_SEARCH: 'false',
   FETCH_IMPORTED_LINKS: 'false',
@@ -126,7 +127,7 @@ export function readiness(mode: Mode, config: Record<string, string>): string[] 
         `GROUP_ID in ${file} must be a numeric group JID such as 123456789@g.us or 123-456@g.us.`,
       );
   }
-  for (const key of ['READ_PAGES', 'WEB_SEARCH', 'FETCH_IMPORTED_LINKS'])
+  for (const key of ['DIRECT_TAGS_ONLY', 'READ_PAGES', 'WEB_SEARCH', 'FETCH_IMPORTED_LINKS'])
     if (!['true', 'false'].includes(get(key))) add(`Set ${key} in ${file} to true or false.`);
   for (const key of ['SMART_PROVIDER', 'QUICK_PROVIDER'])
     if (!providers.includes(get(key))) add(`Set ${key} in ${file} to openai or anthropic.`);

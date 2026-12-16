@@ -64,7 +64,9 @@ services:
     restart: unless-stopped
     network_mode: none
     mem_limit: 768m
-    environment: *settings
+    environment:
+      <<: *settings
+      DIRECT_TAGS_ONLY: '${DIRECT_TAGS_ONLY:-false}'
     secrets: [gate-core, core, adapter, import, members, operator]
     volumes:
       - ./data/${MODE:-demo}/core:/state
