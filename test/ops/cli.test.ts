@@ -113,6 +113,7 @@ test(
     configure();
     assert.match(run(['doctor']).output, /is stopped/);
     assert.match(run(['start'], 1).output, /pair/);
+    assert.match(run(['jobs'], 1).output, /Core unavailable.*start --core-only/);
     const start = run(['start', '--core-only']).calls[0]!;
     assert.equal(start[start.indexOf('--project-name') + 1], 'group-agent-live');
     assert.deepEqual(start.slice(-3), ['gate', 'core', 'viewer']);
@@ -146,6 +147,7 @@ test(
       "CREATE TABLE account(group_id TEXT, creds TEXT); INSERT INTO account VALUES('123456@g.us',NULL)",
     );
     assert.match(run(['start'], 1).output, /pair/);
+    assert.match(run(['jobs'], 1).output, /Core unavailable.*start --core-only/);
     db.prepare('UPDATE account SET creds=?').run(JSON.stringify({ me: { id: 'synthetic' } }));
     db.close();
     assert.equal(run(['start']).calls.at(-1)?.at(-1), 'whatsapp');

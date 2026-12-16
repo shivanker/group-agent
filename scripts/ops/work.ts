@@ -4,28 +4,45 @@ import { operatorToken } from '../../src/shared/operator.ts';
 import { callLocal, RpcError } from '../../src/shared/rpc.ts';
 import { type Invocation, OperatorError } from './args.ts';
 import { compose } from './compose.ts';
+import { type Mode } from './config.ts';
 
-export async function queue({ mode, command, values }: Invocation, config: Record<string, string>) {
-  const commit = !!values.commit;
-  if (mode === 'live' && commit) console.error('Requeued work can incur provider charges.');
+function operator(
+  mode: Mode,
+  config: Record<string, string>,
+  request?: { commit: boolean; kind?: string },
+) {
   const token = operatorToken(
     readFileSync('secrets/' + mode + '/operator', 'utf8').trim(),
     mode === 'demo' ? 'synthetic' : config.GROUP_ID!,
   );
   const endpoint = { socketPath: 'data/' + mode + '/ipc/core/api.sock', token };
-  const invoke = (body: unknown) =>
-    callLocal(endpoint, '/v1/' + command, body, { timeoutMs: 15000 }).catch((error) => {
+  const route = request ? '/v1/retry-failed' : '/v1/jobs';
+  return callLocal(endpoint, route, request ?? null, { timeoutMs: 15000 }).catch((error) => {
+    if (error instanceof RpcError && error.status === 403)
       throw new OperatorError(
-        error instanceof RpcError && error.status === 403
-          ? 'Operator access denied. Check the configured group, operator key and running core version.'
-          : commit
-            ? 'Cannot confirm the retry. Check core health and jobs before retrying.'
-            : 'Core unavailable. Check status or start it with ./agent ' +
-              (mode === 'demo' ? '--demo start.' : 'start --core-only.'),
+        'Operator access denied. Check the group and key. Use update if the running core predates the CLI.',
       );
-    });
+    if (request?.commit)
+      throw new OperatorError(
+        'Cannot confirm the retry. Check core health and jobs before retrying.',
+      );
+    throw new OperatorError(
+      'Core unavailable. Check status or start it with ./agent ' +
+        (mode === 'demo' ? '--demo start.' : 'start --core-only.'),
+    );
+  });
+}
+
+export async function jobSummary(mode: Mode, config: Record<string, string>) {
+  const result = (await operator(mode, config)) as ReturnType<Memory['jobs']>;
+  if (!Array.isArray(result?.counts) || !Number.isSafeInteger(result.retryable))
+    throw new OperatorError('Unexpected response from the core. Check its version.');
+  return result;
+}
+
+export async function queue({ mode, command, values }: Invocation, config: Record<string, string>) {
   if (command === 'jobs') {
-    const summary = (await invoke(null)) as ReturnType<Memory['jobs']>;
+    const summary = await jobSummary(mode, config);
     console.info('Jobs on current messages (' + mode + ')');
     for (const row of summary.counts)
       console.info(
@@ -37,7 +54,9 @@ export async function queue({ mode, command, values }: Invocation, config: Recor
     if (!summary.counts.length) console.info('No jobs.');
     console.info('Eligible for retry', summary.retryable);
   } else {
-    const result = (await invoke({ commit, kind: values.kind })) as ReturnType<
+    const commit = !!values.commit;
+    if (mode === 'live' && commit) console.error('Requeued work can incur provider charges.');
+    const result = (await operator(mode, config, { commit, kind: values.kind })) as ReturnType<
       Memory['retryFailed']
     >;
     console.info(

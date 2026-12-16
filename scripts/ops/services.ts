@@ -14,7 +14,7 @@ import {
 import { checkPrivate, type Mode, readiness } from './config.ts';
 import { backup, preflightBackup } from './snapshots.ts';
 import { withServiceLocks } from './lock.ts';
-import { importChat } from './work.ts';
+import { importChat, jobSummary } from './work.ts';
 
 const session = 'data/live/adapter/whatsapp/state.sqlite';
 const localUrl = (config: Record<string, string>) => 'http://127.0.0.1:' + config.VIEWER_PORT + '/';
@@ -70,7 +70,10 @@ export async function doctor(mode: Mode, config: Record<string, string>) {
     } catch {
       throw new OperatorError('Viewer health check failed. Check the local port and mode.');
     }
-    console.info('The local viewer reports the expected mode.');
+    await jobSummary(mode, config);
+    console.info(
+      'The local viewer reports the expected mode and the core accepts the operator key.',
+    );
   }
   if (mode === 'live') {
     if (!healthy(list, 'whatsapp'))

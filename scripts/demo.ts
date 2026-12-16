@@ -7,6 +7,10 @@ import { acquire } from './ops/lock.ts';
 
 process.chdir(fileURLToPath(new URL('..', import.meta.url)));
 const action = process.argv[2] ?? 'start';
+if (action === 'stop') {
+  execFileSync(process.execPath, ['scripts/agent.ts', '--demo', 'stop'], { stdio: 'inherit' });
+  process.exit(0);
+}
 if (!['start', 'verify'].includes(action))
   throw new Error('Use start or verify. Stop the demo with npm run demo:stop.');
 const lock = acquire('demo');
