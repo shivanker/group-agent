@@ -188,3 +188,30 @@ test('preview is read-only and a failed retry transaction leaves the queue untou
   assert.deepEqual(resumed.jobs(), before);
   assert.equal(resumed.claim(), undefined);
 });
+
+test('failed jobs disclose only known codes and exclude unusable media from retries', (t) => {
+  const { db } = fixture(t);
+  const reasons = [
+    'malformed',
+    'too_large',
+    'unsupported',
+    'output_too_large',
+    'rpc_410',
+    'rpc_413',
+    'rpc_503',
+    'PRIVATE REASON',
+  ];
+  for (const [i, code] of reasons.entries()) {
+    db.ingest(event(i + 1, { attachments: [pdf] }));
+    db.fail(db.claim()!, code, false);
+  }
+  const jobs = db.jobs();
+  assert.equal(jobs.retryable, 2);
+  assert.equal(jobs.counts.length, reasons.length);
+  assert.doesNotMatch(JSON.stringify(jobs), /PRIVATE/);
+  assert(jobs.counts.some((row) => row.failure === 'rpc_410' && row.count === 1));
+  assert.deepEqual(db.retryFailed({ commit: true }), { eligible: 2, retried: 2 });
+  assert.equal(db.claim()?.event.messageId, 'm7');
+  assert.equal(db.claim()?.event.messageId, 'm8');
+  assert.equal(db.claim(), undefined);
+});

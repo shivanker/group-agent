@@ -7,11 +7,15 @@ export type RetryRequest = { commit: boolean; kind?: Exclude<Job['kind'], 'reply
 // Use the same allowlist for the summary, preview and commit. Settings may
 // have changed since a job was first queued, including across a restart.
 const current = 'FROM jobs j JOIN active e ON e.id=j.source';
-const eligible = `j.status='failed' AND j.kind=coalesce($kind,j.kind) AND (
+// A missing media handle or malformed input needs a new source. Keep
+// configuration-dependent failures retryable once the operator fixes them.
+const terminal = "'too_large','malformed','output_too_large','rpc_410','rpc_413'";
+const eligible = `j.status='failed' AND j.kind=coalesce($kind,j.kind)
+  AND coalesce(j.reason,'') NOT IN (${terminal}) AND (
   j.kind='consolidate'
   OR (j.kind='embed' AND $embeddings)
-  OR (j.kind='attachment' AND ($transcription OR
-    json_extract(e.payload,'$.attachments[' || j.attachment || '].kind')!='audio'))
+  OR (j.kind='attachment' AND CASE json_extract(e.payload,'$.attachments[' || j.attachment || '].kind')
+    WHEN 'audio' THEN $transcription ELSE coalesce(j.reason,'')!='unsupported' END)
   OR (j.kind='links' AND $pages AND json_extract(e.payload,'$.fromMe')=0
     AND ($historical OR json_extract(e.payload,'$.origin')='live'))
 )`;
@@ -29,15 +33,20 @@ function filters(options: Options, kind?: RetryRequest['kind']) {
 export function jobSummary(db: DatabaseSync, options: Options) {
   const rows = db
     .prepare(
-      `SELECT j.kind,j.status,count(*) AS count,count(*) FILTER (WHERE ${eligible}) AS retryable
-       ${current} GROUP BY j.kind,j.status ORDER BY j.kind,j.status`,
+      // Only fixed codes may leave the core. Older rows can contain arbitrary text.
+      `SELECT j.kind,j.status,count(*) AS count,count(*) FILTER (WHERE ${eligible}) AS retryable,
+       CASE WHEN j.status='failed' AND j.reason IN (${terminal},'unsupported','timeout','tool_missing',
+         'tool_failed','processing_failed','Interrupted','Context changed','rpc_400','rpc_403',
+         'rpc_409','rpc_415','rpc_500','rpc_502','rpc_503') THEN j.reason END AS failure
+       ${current} GROUP BY j.kind,j.status,failure ORDER BY j.kind,j.status,failure`,
     )
     .all(filters(options));
   return {
-    counts: rows.map(({ kind, status, count }) => ({
+    counts: rows.map(({ kind, status, count, failure }) => ({
       kind: String(kind),
       status: String(status),
       count: Number(count),
+      ...(typeof failure === 'string' ? { failure } : {}),
     })),
     retryable: rows.reduce((sum, row) => sum + Number(row.retryable), 0),
   };

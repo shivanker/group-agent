@@ -12,7 +12,7 @@ Run `./agent --help` from the checkout. The CLI uses Node's built-in modules and
 | `./agent doctor`                          | Check local configuration, file permissions, required keys and Docker. When running, also check container health and the local viewer mode. |
 | `./agent logs [SERVICE] [--tail 50] [-f]` | Read recent logs or follow them. Choose `core`, `gate`, `viewer` or live `whatsapp`.                                                        |
 | `./agent viewer`                          | Print the loopback URL and any configured Tailscale Serve origin. This leaves network exposure unchanged.                                   |
-| `./agent jobs`                            | Count jobs for current messages without showing message text, senders, URLs or raw errors.                                                  |
+| `./agent jobs`                            | Count jobs for current messages. Failed rows include recognized error codes, never raw errors.                                              |
 | `./agent restart [SERVICE]`               | Recreate running services with current configuration and existing images.                                                                   |
 | `./agent stop`                            | Remove this project's containers and network, keeping its storage.                                                                          |
 | `./agent start`                           | Start services and wait for health. Live includes the paired adapter. `--core-only` starts just the gate, core and viewer.                  |
@@ -124,7 +124,7 @@ The running core serves aggregate counts and retries through its local socket. O
 ./agent retry-failed --kind attachment --commit
 ```
 
-Fix the cause first. The last command gives currently eligible failures a fresh attempt budget. Omit `--kind` to include all eligible background work. The kinds are `attachment`, `links`, `embed` and `consolidate`. **A commit can generate provider charges.** Eligible counts can change between preview and commit. A successful new extract can refresh an existing embedding. Failed embeddings need their own retry. Replies, cancelled jobs, replaced revisions, deleted messages and work excluded by current settings are ineligible.
+Fix the cause first. The last command gives currently eligible failures a fresh attempt budget. Omit `--kind` to include all eligible background work. The kinds are `attachment`, `links`, `embed` and `consolidate`. **A commit can generate provider charges.** Eligible counts can change between preview and commit. A successful new extract can refresh an existing embedding. Failed embeddings need their own retry. Replies, cancelled jobs, replaced revisions, deleted messages and work excluded by the running configuration are ineligible. The CLI also skips malformed or oversized media, unsupported non-audio formats and expired handles. Send a new supported file for those cases. Restart services to apply changed settings before retrying.
 
 Job failures log a trace, kind, attempt and safe reason. Use the trace in the viewer to find related requests. The worker makes up to three attempts for retryable failures. Changes to a source used in a reply or notebook update can trigger two more attempts, after one and four seconds. Another change discards the notebook update or prompts the member to try again. Editing or deleting the tag itself cancels the reply.
 

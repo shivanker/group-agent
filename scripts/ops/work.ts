@@ -18,14 +18,22 @@ export async function queue({ mode, command, values }: Invocation, config: Recor
       throw new OperatorError(
         error instanceof RpcError && error.status === 403
           ? 'Operator access denied. Check the configured group, operator key and running core version.'
-          : 'Cannot confirm the operation. Check core health and jobs before retrying.',
+          : commit
+            ? 'Cannot confirm the retry. Check core health and jobs before retrying.'
+            : 'Core unavailable. Check status or start it with ./agent ' +
+              (mode === 'demo' ? '--demo start.' : 'start --core-only.'),
       );
     });
   if (command === 'jobs') {
     const summary = (await invoke(null)) as ReturnType<Memory['jobs']>;
     console.info('Jobs on current messages (' + mode + ')');
     for (const row of summary.counts)
-      console.info(row.kind.padEnd(14) + row.status.padEnd(12) + row.count);
+      console.info(
+        row.kind.padEnd(14) +
+          row.status.padEnd(12) +
+          row.count +
+          (row.failure ? '  ' + row.failure : ''),
+      );
     if (!summary.counts.length) console.info('No jobs.');
     console.info('Eligible for retry', summary.retryable);
   } else {
