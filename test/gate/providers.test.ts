@@ -74,6 +74,30 @@ test('roles resolve independently with explicit models and separate speech and e
   assert.doesNotThrow(() => validateKeys(claude, { anthropic: 'secret' }));
   assert.equal(nativeVideoLimit(mixed), 0);
 });
+test('Claude effort is pinned to each reviewed model for defaults and explicit IDs', async (t) => {
+  for (const settings of [
+    {},
+    { SMART_MODEL: 'claude-opus-5-5', QUICK_MODEL: 'claude-haiku-5-5' },
+  ]) {
+    const { client, calls } = fixture(t, {
+      SMART_PROVIDER: 'anthropic',
+      QUICK_PROVIDER: 'anthropic',
+      ...settings,
+    });
+    await client.complete({ ...base, role: 'smart' });
+    await client.complete({ ...base, role: 'quick', files });
+    const [smart, quick] = calls.map((call) => JSON.parse(call.body!.toString()));
+    assert.equal(smart.model, 'claude-opus-5-5');
+    assert.deepEqual(smart.output_config, { effort: 'medium' });
+    assert.equal(quick.model, 'claude-haiku-5-5');
+    assert.deepEqual(quick.output_config, { effort: 'high' });
+  }
+  const { client, calls } = fixture(t, { SMART_PROVIDER: 'anthropic', SMART_MODEL: 'custom' });
+  await client.complete({ ...base, role: 'smart' });
+  await client.complete({ ...base, role: 'quick' });
+  for (const call of calls)
+    assert.equal(JSON.parse(call.body!.toString()).output_config, undefined);
+});
 test('builds only the configured OpenAI and Anthropic multimodal operations', async (t) => {
   const { client, calls } = fixture(t, { QUICK_PROVIDER: 'anthropic' });
   assert.equal(await client.complete({ ...base, role: 'smart', files }), 'OpenAI');

@@ -7,6 +7,8 @@ These are reviewed presets as of 15 December 2026. The gate resolves `latest` fr
 | smart | `gpt-6.3-astra` | `claude-opus-5-5`  |
 | quick | `gpt-6-luna`    | `claude-haiku-5-5` |
 
+The gate sets [Claude effort](https://platform.claude.com/docs/en/build-with-claude/effort) to `medium` for Opus 5.5 and `high` for Haiku 5.5. This applies to both the pinned IDs and the matching `latest` presets. Other models keep their provider defaults.
+
 Both lines support images and text. Attachments use **quick**. Set `QUICK_PROVIDER=openai` and `QUICK_MODEL=gpt-6.3-astra` for native video analysis. See the [OpenAI model list](https://developers.openai.com/api/docs/models), [Claude model IDs](https://platform.claude.com/docs/en/models/overview), [OpenAI PDF inputs](https://developers.openai.com/api/docs/guides/pdf-files), and [Claude PDF inputs](https://platform.claude.com/docs/en/build-with-claude/pdf-support).
 
 - OpenAI uses the [Responses API](https://developers.openai.com/api/docs/quickstart) with `store: false`. Claude uses [Messages](https://platform.claude.com/docs/en/api/messages/create). The application sends inline image and PDF data. No provider web tools or remote MCP servers are available to either role.

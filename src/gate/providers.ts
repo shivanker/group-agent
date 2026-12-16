@@ -175,7 +175,13 @@ export function providers(config: Config, trace: string): ModelClient {
             max_output_tokens: 6000,
             ...(uploaded ? { tools: [{ type: 'video_read', execution: 'server' }] } : {}),
           }
-        : { model: model.id, system, messages: input, max_tokens: 6000 };
+        : {
+            model: model.id,
+            system,
+            messages: input,
+            max_tokens: 6000,
+            ...(model.effort && { output_config: { effort: model.effort } }),
+          };
       return await api(
         model,
         'complete',

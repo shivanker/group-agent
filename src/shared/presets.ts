@@ -10,7 +10,7 @@ export const latest = {
 
 const provider = z.enum(['openai', 'anthropic']);
 const modelId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/);
-export type Model = { provider: z.infer<typeof provider>; id: string };
+export type Model = { provider: z.infer<typeof provider>; id: string; effort?: 'medium' | 'high' };
 export type Presets = Record<Role, Model> & {
   transcription: string | null;
   embedding: string | null;
@@ -21,7 +21,13 @@ export function resolvePresets(env: NodeJS.ProcessEnv): Presets {
     const key = role.toUpperCase();
     const vendor = provider.parse(env[key + '_PROVIDER'] ?? 'openai');
     const selected = modelId.parse(env[key + '_MODEL'] ?? 'latest');
-    return { provider: vendor, id: selected === 'latest' ? latest[vendor][role] : selected };
+    const id = selected === 'latest' ? latest[vendor][role] : selected;
+    // Pin effort to reviewed models so an unrelated override keeps its own API defaults.
+    if (vendor === 'anthropic' && id === 'claude-opus-5-5')
+      return { provider: vendor, id, effort: 'medium' };
+    if (vendor === 'anthropic' && id === 'claude-haiku-5-5')
+      return { provider: vendor, id, effort: 'high' };
+    return { provider: vendor, id };
   }
   function optional(name: string, defaultId: string) {
     const value = modelId.parse(env[name] ?? defaultId);
