@@ -13,7 +13,7 @@ import { MemoryReader, type Passage } from './reader.ts';
 import { indexPassage, unitVector } from './search.ts';
 import { contextRetryMs, maxAttempts, openStore, transaction, type Options } from './store.ts';
 
-export { MemoryReader, openReader, type Passage } from './reader.ts';
+export type { Passage } from './reader.ts';
 export type { Note };
 
 export type Job = {

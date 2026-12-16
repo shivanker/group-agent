@@ -90,7 +90,6 @@ services:
       MODE: ${MODE:-demo}
       VIEWER_PORT: '${VIEWER_PORT:-4663}'
       VIEWER_SERVE_ORIGIN: '${VIEWER_SERVE_ORIGIN:-}'
-      DEMO_PLAYGROUND_SERVE: '${DEMO_PLAYGROUND_SERVE:-false}'
     volumes: ['./data/${MODE:-demo}/audit:/audit:ro']
     depends_on:
       gate: { condition: service_healthy }
@@ -102,27 +101,6 @@ services:
           'node',
           '-e',
           "fetch('http://127.0.0.1:'+process.env.VIEWER_PORT+'/api/meta').then(r=>process.exit(r.ok?0:1))",
-        ]
-
-  playground:
-    <<: *service
-    build: { context: ., target: playground-demo }
-    networks: [sandbox]
-    dns: [127.0.0.1]
-    ports: ['127.0.0.1:4665:4665']
-    environment:
-      MODE: demo
-      VIEWER_SERVE_ORIGIN: '${VIEWER_SERVE_ORIGIN:-}'
-      DEMO_PLAYGROUND_SERVE: '${DEMO_PLAYGROUND_SERVE:-false}'
-      VIEWER_PORT: '${VIEWER_PORT:-4663}'
-    healthcheck:
-      <<: *health
-      test:
-        [
-          'CMD',
-          'node',
-          '-e',
-          "fetch('http://127.0.0.1:4665/api/meta').then(r=>process.exit(r.ok?0:1))",
         ]
 
   baileys: &baileys
@@ -184,9 +162,6 @@ services:
       core: { condition: service_healthy }
 
 networks:
-  sandbox:
-    driver_opts:
-      com.docker.network.bridge.enable_icc: 'false'
   viewer:
     driver_opts:
       com.docker.network.bridge.enable_icc: 'false'

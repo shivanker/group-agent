@@ -20,16 +20,8 @@ try {
   const config = readConfig('demo');
   const compose = (args: string[], input?: string) => runCompose('demo', config, args, input);
   const verify = action === 'verify';
-  compose([
-    'build',
-    'core',
-    'gate',
-    'viewer',
-    'playground',
-    'replay',
-    ...(verify ? ['baileys', 'import'] : []),
-  ]);
-  compose(['up', '--wait', '--wait-timeout', '60', '-d', 'gate', 'core', 'viewer', 'playground']);
+  compose(['build', 'core', 'gate', 'viewer', 'replay', ...(verify ? ['baileys', 'import'] : [])]);
+  compose(['up', '--wait', '--wait-timeout', '60', '-d', 'gate', 'core', 'viewer']);
   compose(['run', '--rm', '--no-deps', '-T', 'replay']);
   const base = 'http://127.0.0.1:' + config.VIEWER_PORT;
   if (verify) {
@@ -37,7 +29,6 @@ try {
     await verifyDemo(compose, base);
   }
   console.info('Local request viewer', base);
-  console.info('Private offline playground', 'http://127.0.0.1:4665/');
   console.info('Stop the demo with npm run demo:stop');
 } finally {
   lock.close();

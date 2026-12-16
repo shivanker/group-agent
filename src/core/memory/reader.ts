@@ -1,8 +1,7 @@
-import { DatabaseSync } from 'node:sqlite';
-import { id, type ChatEvent } from '../../shared/event.ts';
+import type { DatabaseSync } from 'node:sqlite';
+import type { ChatEvent } from '../../shared/event.ts';
 import { readNotes, type Note } from './notes.ts';
 import { find } from './search.ts';
-import { verifyGroup } from './store.ts';
 
 export type Passage = {
   event: ChatEvent;
@@ -10,23 +9,6 @@ export type Passage = {
   pending: number;
   failed: number;
 };
-
-// The core holds an exclusive lock for its lifetime. Stop it before previewing.
-export function openReader(
-  file: string,
-  groupId: string,
-  embeddingModel = 'default',
-): MemoryReader {
-  id.parse(groupId);
-  const db = new DatabaseSync(file, { readOnly: true });
-  try {
-    verifyGroup(db, groupId);
-    return new MemoryReader(db, embeddingModel);
-  } catch (error) {
-    db.close();
-    throw error;
-  }
-}
 
 export class MemoryReader {
   readonly #db: DatabaseSync;
@@ -45,14 +27,13 @@ export class MemoryReader {
     return readNotes(this.#db);
   }
 
-  search(query: string, vector?: number[], limit = 12, includeNeighbors = true): Passage[] {
+  search(query: string, vector?: number[], limit = 12): Passage[] {
     return find(
       this.#db,
       query,
       this.#embeddingModel !== undefined ? vector : undefined,
       limit,
       this.#embeddingModel ?? 'default',
-      includeNeighbors,
     ).map((id) => this.get(id)!);
   }
 

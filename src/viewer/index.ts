@@ -104,12 +104,10 @@ export function createViewer(
     bridgePeer,
     serveOrigin,
     demo = false,
-    playground = false,
   }: {
     bridgePeer?: string;
     serveOrigin?: string;
     demo?: boolean;
-    playground?: boolean;
   } = {},
 ): http.Server {
   const serve = serveOrigin ? new URL(serveOrigin) : undefined;
@@ -205,8 +203,7 @@ export function createViewer(
       );
     }
     if (path === '/api/summary') return json(res, 200, store.summary(parseFilters(params)));
-    if (path === '/api/meta')
-      return json(res, 200, { ...store.meta(), demo, ...(playground && { playground: true }) });
+    if (path === '/api/meta') return json(res, 200, { ...store.meta(), demo });
 
     const record = /^\/api\/records\/(\d{1,15})$/.exec(path);
     if (record) {

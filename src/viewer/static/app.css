@@ -1415,31 +1415,3 @@ main {
     background: CanvasText;
   }
 }
-
-#playground {
-  text-decoration: none;
-  border-color: var(--border);
-}
-@media (max-width: 640px) {
-  .topbar:has(#playground:not([hidden])) {
-    gap: 0.35rem;
-    flex-wrap: wrap;
-  }
-  .live {
-    gap: 0.4rem;
-  }
-  .updated {
-    display: none;
-  }
-  #playground {
-    padding-inline: 0.4rem;
-  }
-}
-@media (max-width: 430px) {
-  .topbar:has(#playground:not([hidden])) h1 {
-    font-size: 0.88rem;
-  }
-  .topbar:has(#playground:not([hidden])) .logo {
-    display: none;
-  }
-}

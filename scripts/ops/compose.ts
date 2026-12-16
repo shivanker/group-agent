@@ -81,9 +81,7 @@ export function containers(mode: Mode): Container[] {
             'This Docker project belongs to another checkout. Use that directory.',
           );
         if (
-          ![...baseServices, 'playground', 'baileys', 'replay', 'pair', 'import'].includes(
-            service,
-          ) ||
+          ![...baseServices, 'baileys', 'replay', 'pair', 'import'].includes(service) ||
           typeof id !== 'string' ||
           !/^[a-f0-9]{64}$/.test(id) ||
           typeof health !== 'string' ||
@@ -132,7 +130,6 @@ export function compose(
   config: Record<string, string>,
   args: string[],
   input?: number | string,
-  playground?: { dir: string; context: string },
 ) {
   const result = spawnSync(
     'docker',
@@ -140,7 +137,6 @@ export function compose(
       'compose',
       '--file',
       'compose.yaml',
-      ...(playground ? ['--file', 'compose.playground.yaml'] : []),
       '--project-name',
       'group-agent-' + mode,
       '--env-file',
@@ -157,10 +153,6 @@ export function compose(
       input: typeof input === 'string' ? input : undefined,
       env: environment({
         ...config,
-        ...(playground && {
-          PLAYGROUND_DIR: playground.dir,
-          PLAYGROUND_CONTEXT: playground.context,
-        }),
         MODE: mode,
         GATE_NETWORK: mode === 'live' ? 'bridge' : 'none',
       }),

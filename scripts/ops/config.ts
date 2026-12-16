@@ -95,15 +95,6 @@ export function readConfig(mode: Mode): Record<string, string> {
     !env.VIEWER_SERVE_ORIGIN || validOrigin(env.VIEWER_SERVE_ORIGIN),
     'VIEWER_SERVE_ORIGIN must be blank or one exact https://machine.tailnet.ts.net origin, with an optional port and no trailing slash.',
   );
-  expect(
-    !env.DEMO_PLAYGROUND_SERVE ||
-      env.DEMO_PLAYGROUND_SERVE === 'false' ||
-      (env.DEMO_PLAYGROUND_SERVE === 'true' &&
-        mode === 'demo' &&
-        !!env.VIEWER_SERVE_ORIGIN &&
-        new URL(env.VIEWER_SERVE_ORIGIN).port !== '4665'),
-    'DEMO_PLAYGROUND_SERVE requires demo mode and a VIEWER_SERVE_ORIGIN on a different port.',
-  );
   return Object.fromEntries(
     known.flatMap((key) => (env[key] === undefined ? [] : [[key, env[key]]])),
   );

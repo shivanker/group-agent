@@ -28,21 +28,6 @@ npm run verify:compose
 
 This builds the images and runs the offline demo. It checks that direct connections fail inside the core, adapter, viewer and demo gate, checks key and database mounts, verifies a denied URL in the audit and repeats an import across a restart. It restarts **only the demo**. No QR code, real messages or model credentials are needed. The demo keeps running until `npm run demo:stop`. The build needs network access.
 
-## Private playground
-
-**Offline.** Run `npm run demo`, open [the local viewer](http://127.0.0.1:4663/) and select **Playground**. The [playground](http://127.0.0.1:4665/) has its own fixed synthetic history. Try an example or type a question. Choose **Quote message** for recent messages or a full-text search. Attach up to four images, GIFs, videos or voice notes, with a combined limit of 20 MiB. Select **Generate draft**, inspect citations, messages, tool calls and processed attachments, then change the model and retry. **Reset** clears the tab. The two demo models simulate a summary and a matching excerpt. They cannot understand arbitrary questions or interpret file contents. Offline drafts cost nothing and make no gate requests.
-
-**Real models.** Only proceed after members authorize external processing, with provider keys and model roles configured as below. Use a private interactive terminal on the host. The CLI refuses running live containers and checks the service locks. The core and GOWA receiver hold exclusive SQLite locks. Plan for downtime and possible missed events when pausing a receiver. The command never stops or restarts a receiver itself. Choose the command for the configured data source.
-
-- With a cleanly stopped core, `./agent playground --allow-providers` opens its existing group database read-only. It can use active messages, saved notes, derived text and matching embeddings. It does not process pending jobs or fetch missing attachments.
-- In GOWA intake mode, use `./agent playground --allow-providers --intake` with the receiver stopped. This previews up to 500 recent current messages and captions from the local queue without acknowledging them. It excludes revoked and superseded versions, media bytes and account details. It uses a temporary text index without semantic search. Leave the mode set to intake. There is no history sync.
-
-The foreground command starts only the preview gate, audit viewer and isolated playground. Open the loopback viewer or [the private playground](http://127.0.0.1:4666/). Enter the temporary key shown in the terminal. **Lock** clears the tab. Press Ctrl+C to end the session, or let it expire after 30 minutes. After a forced interruption, use `./agent stop` to remove remaining containers before normal startup. Preview uses separate image tags and requires Compose support for `!override` and `!reset`.
-
-The checkbox authorizes **one draft**, including any retries the answer loop makes internally. The selected smart or quick role answers. File descriptions still use the configured quick role, with speech and embedding providers as configured. A provider can receive excerpts of recent messages, notes, quotes, matches, file contents and the question. Closing the page cannot recall a request already sent. The gate stores redacted request metadata under **Playground** in the audit viewer. Cost is unavailable because the gate does not report billing. Use provider-side spending limits.
-
-Both modes use fixed snapshots. Later changes and deletions are invisible until a new session. Drafts bypass standing instruction writes, page reads, web search, delivery and final adapter checks. Treat them as previews. Real-model sessions accept only the exact local address. The offline demo has a separate [private Serve option](#private-viewer-access). For a private SSH connection, forward the viewer and corresponding playground port to the same loopback ports on your machine.
-
 ## Prepare a live deployment
 
 These pairing instructions use the default Baileys transport. For an existing GOWA session, follow the [GOWA host adapter guide](../packages/gowa/README.md). Its local intake mode works before provider setup.
@@ -121,8 +106,6 @@ Reruns with identical text and date settings deduplicate by stable IDs. Similar 
 The default listener is published only on `127.0.0.1`. For remote use, [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) can proxy an HTTPS port to that loopback address. Anyone allowed to reach this port by your tailnet policy can read the audit. Keep it off public Funnel routes.
 
 For the demo, inspect `tailscale serve status` and choose an unused HTTPS port. In `.env.demo` set `VIEWER_SERVE_ORIGIN=https://machine.example.ts.net:4663`, substituting the exact machine DNS name and port. Omit the trailing slash and omit the port when using HTTPS on 443. Only that origin is accepted alongside loopback. The listener ignores forwarded host headers.
-
-To also serve the **offline playground**, reserve HTTPS port 4665 on the same machine. Set `DEMO_PLAYGROUND_SERVE=true` in `.env.demo` alongside the viewer origin, rerun `npm run demo`, then run `tailscale serve --bg --https=4665 http://127.0.0.1:4665`. Anyone your tailnet policy admits on that port can submit synthetic drafts and upload files. The viewer links to the playground and back over HTTPS. To withdraw the route, run `tailscale serve --https=4665 off`, disable the setting and rerun the demo. Never publish the private model port.
 
 ```sh
 ./agent --demo restart viewer

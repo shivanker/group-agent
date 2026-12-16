@@ -35,13 +35,13 @@ function excerpt(text: string, limit: number, hit: number) {
 // A short-lived, per-request map. Never serialize a ChatEvent to a provider:
 // it contains chat identifiers, transport capabilities and mention metadata.
 export class Evidence {
-  readonly #memory: Pick<Memory, 'get' | 'observe'>;
+  readonly #memory: Memory;
   readonly #job: Job;
   readonly #refs = new Map<string, string>();
   readonly #items = new Map<string, Passage>();
   readonly #urls: string[] = [];
   readonly #includeLinks: boolean;
-  constructor(memory: Pick<Memory, 'get' | 'observe'>, job: Job, includeLinks = false) {
+  constructor(memory: Memory, job: Job, includeLinks = false) {
     this.#memory = memory;
     this.#job = job;
     this.#includeLinks = includeLinks;

@@ -60,13 +60,6 @@ function healthy(list: Container[], service: string) {
   );
 }
 
-function checkPlayground(mode: Mode, list: Container[]) {
-  if (mode === 'live' && list.some((row) => row.service === 'playground'))
-    throw new OperatorError(
-      'A private playground is present. Close the foreground session or run ./agent stop after an interruption.',
-    );
-}
-
 function checkGowaConflict(list: Container[]) {
   if (list.some((row) => row.service === 'baileys' && !['exited', 'dead'].includes(row.state)))
     throw new OperatorError('Baileys is still active. Run ./agent stop before using GOWA.');
@@ -86,7 +79,6 @@ export async function doctor(mode: Mode, config: Record<string, string>) {
   );
   const list = containers(mode).filter((row) => !finishedTool(row));
   await status(mode, list);
-  checkPlayground(mode, list);
   const gowa = config.WHATSAPP_TRANSPORT === 'gowa';
   if (gowa) {
     console.info(gowaNotice);
@@ -197,7 +189,6 @@ export function services(input: Invocation, config: Record<string, string>) {
     return;
   }
 
-  checkPlayground(mode, list);
   const gowa = config.WHATSAPP_TRANSPORT === 'gowa';
   if (gowa) {
     if (command === 'pair')
@@ -242,11 +233,7 @@ export function services(input: Invocation, config: Record<string, string>) {
       throw new OperatorError(
         'No saved pairing for this group. Run ./agent start --core-only and ./agent pair first.',
       );
-    up(
-      ...baseServices,
-      ...(mode === 'demo' ? ['playground'] : []),
-      ...(withAdapter ? ['baileys'] : []),
-    );
+    up(...baseServices, ...(withAdapter ? ['baileys'] : []));
     if (gowa) console.info(gowaNotice);
     viewer(config);
     return;
@@ -264,7 +251,7 @@ export function services(input: Invocation, config: Record<string, string>) {
   )
     throw new OperatorError('Run update on a complete deployment or stop it first.');
   // Build before downtime. Preserve a core-only installation or a stopped one.
-  const tools = mode === 'demo' ? ['replay', 'playground'] : gowa ? [] : ['baileys', 'pair'];
+  const tools = mode === 'demo' ? ['replay'] : gowa ? [] : ['baileys', 'pair'];
   run('build', ...baseServices, 'import', ...tools);
   preflightBackup(mode);
   if (gowa) {

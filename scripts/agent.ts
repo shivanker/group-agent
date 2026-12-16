@@ -16,7 +16,6 @@ import {
   viewer,
 } from './ops/services.ts';
 import { restore } from './ops/snapshots.ts';
-import { servePlayground } from './ops/playground.ts';
 import { queue } from './ops/work.ts';
 
 async function run(input: Invocation) {
@@ -59,9 +58,6 @@ async function run(input: Invocation) {
   checkRestore(mode);
   const config = readConfig(mode);
   switch (command) {
-    case 'playground':
-      requireReady(mode, config);
-      return servePlayground(config, !!values.intake);
     case 'doctor':
       return doctor(mode, config);
     case 'viewer':

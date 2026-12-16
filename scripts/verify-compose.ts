@@ -19,7 +19,7 @@ const probe = `
   assert.notEqual(process.getuid(),0);
   assert.throws(()=>openSync('/write-test','w'),{code:'EROFS'});
   const connection=connect(443,'192.0.2.1');
-  await assert.rejects(once(connection,'connect'),{code:viewer||role==='playground'?'EPERM':'ENETUNREACH'});
+  await assert.rejects(once(connection,'connect'),{code:viewer?'EPERM':'ENETUNREACH'});
   const resolver=new Resolver({tries:1,timeout:1000});
   resolver.setServers(['192.0.2.1']);
   await assert.rejects(resolver.resolve4('test.invalid'));
@@ -29,10 +29,6 @@ const probe = `
   assert.equal(existsSync('/run/secrets/operator'),role==='core');
   assert.equal(existsSync('/app/node_modules/baileys'),role==='baileys');
   assert.equal(existsSync('/audit/requests.sqlite'),viewer||role==='gate');
-  if(role==='playground'){
-    for(const path of ['/state','/context','/ipc','/run/secrets','/app/src/runtime/adapter.ts','/app/src/core/worker.ts'])
-      assert.equal(existsSync(path),false,path);
-  }
   if(viewer) {
     assert.equal(existsSync('/state'),false);
     assert.throws(()=>openSync('/audit/requests.sqlite','r+'),{code:'EROFS'});
@@ -51,7 +47,7 @@ export async function verifyDemo(compose: Compose, base: string) {
   assert.equal(meta.status, 200);
   assert.equal(((await meta.json()) as { demo?: boolean }).demo, true);
   const trace = randomBytes(16).toString('hex');
-  for (const service of ['gate', 'core', 'viewer', 'playground', 'baileys']) {
+  for (const service of ['gate', 'core', 'viewer', 'baileys']) {
     // Run the viewer probe through its additional inbound-only entrypoint.
     // Override the Baileys command so the socket and account never start.
     const command =
@@ -61,17 +57,6 @@ export async function verifyDemo(compose: Compose, base: string) {
     compose([...command, '--input-type=module', '-', service, trace], probe);
     console.info('Isolation verified for', service);
   }
-  const origin = 'http://127.0.0.1:4665';
-  const form = new FormData();
-  form.set('question', 'When is the release?');
-  form.set('model', 'smart');
-  const preview = await fetch(origin + '/api/draft', {
-    method: 'POST',
-    headers: { origin },
-    body: form,
-  });
-  assert.equal(preview.status, 200);
-  assert.match(await preview.text(), /Monday at 10 am/);
   const response = await fetch(base + '/api/records?trace=' + trace);
   assert.equal(response.status, 200);
   const { records } = (await response.json()) as { records: AuditRecord[] };

@@ -882,14 +882,6 @@ async function loadMeta() {
     return;
   }
   ui.demo.hidden = !meta.demo;
-  const local = location.protocol === 'http:';
-  if (local ? meta.demo || meta.playground : meta.demo && meta.playground) {
-    const link = new URL('/', location.origin);
-    if (local) link.hostname = '127.0.0.1';
-    link.port = meta.demo ? '4665' : '4666';
-    $('playground').href = link.href;
-    $('playground').hidden = false;
-  }
   ui.subtitle.textContent = meta.demo
     ? 'Simulated requests · no external connections'
     : 'Outbound traffic through the network gate · read-only';

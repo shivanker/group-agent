@@ -92,41 +92,7 @@ export async function answer(
     return 'The conversation changed while I was answering. Please ask again.';
   const saved = remember(memory, job);
   if (saved) return saved;
-  return draft(memory, job, gate, features);
-}
-
-export type DraftTrace = {
-  citations: string[];
-  messages: { ref: string; time: string; text: string; source: string }[];
-  calls: { name: string; detail: string }[];
-};
-
-function hideMemberLabels(text: string) {
-  return text.replace(/\bmember-[a-f0-9]{10}\b/gi, 'a group member');
-}
-
-export async function draft(
-  memory: Pick<Memory, 'get' | 'recent' | 'search' | 'notes' | 'current' | 'observe'>,
-  job: Job,
-  gate: Gateway,
-  features: Features,
-  trace?: DraftTrace,
-): Promise<string> {
-  const event = job.event;
   const evidence = new Evidence(memory, job, true);
-  function retrieve(item: Passage, source: string, limit: number, query?: string) {
-    const projected = evidence.add(item, limit, query);
-    if (trace && item.event.messageId !== event.messageId) {
-      const { ref, time, text, attachments } = projected;
-      trace.messages.push({
-        ref,
-        time,
-        source,
-        text: [text, ...attachments.map((part) => part.text)].filter(Boolean).join('\n'),
-      });
-    }
-    return projected;
-  }
   const current = memory.get(event.messageId)!;
   const quoted = event.quotedId ? memory.get(event.quotedId) : undefined;
   const relevant = [current, ...(quoted ? [quoted] : [])];
@@ -136,12 +102,12 @@ export async function draft(
   const request = {
     question: clip(evidence.question(event.text), 8000),
     current: evidence.add(current, 4000),
-    quoted: quoted ? retrieve(quoted, 'quoted', 5000) : null,
+    quoted: quoted ? evidence.add(quoted, 5000) : null,
     recent: memory
       .recent(16)
       .reverse()
       .filter((x) => x.event.messageId !== event.messageId)
-      .map((x) => retrieve(x, 'recent', 1000)),
+      .map((x) => evidence.add(x, 1000)),
     notes: [...pinned, ...recent].map((n) => evidence.note(n)),
     webSearch: features.webSearch,
     pages: features.pages,
@@ -173,21 +139,17 @@ export async function draft(
         continue;
       }
       const citations = evidence.citations(choice.sources);
-      const accept = (reply: string) => {
-        trace?.citations.push(...citations);
-        return reply;
-      };
       const warning = caveat([...relevant, ...cited]);
       const format = (text: string) =>
         [text, warning, citations.join('\n')].filter(Boolean).join('\n\n');
       try {
-        const body = hideMemberLabels(choice.text);
-        const reply = format(evidence.resolveLinks(body));
-        if (reply.length <= 8000 && replyUrls(reply)) return accept(reply);
+        const draft = choice.text.replace(/\bmember-[a-f0-9]{10}\b/gi, 'a group member');
+        const reply = format(evidence.resolveLinks(draft));
+        if (reply.length <= 8000 && replyUrls(reply)) return reply;
         // Dotted filenames and version numbers can look like links in chat.
         // Give the model one chance to reword them. Keep other useful text
         // if it repeats the problem, without granting any new URLs.
-        const redacted = citationSnippet(body);
+        const redacted = citationSnippet(draft);
         if (redacted.includes('[link]')) {
           if (retriedLinks || turn === 4) {
             const safe = format(evidence.resolveLinks(redacted));
@@ -196,7 +158,7 @@ export async function draft(
               safe.length <= 8000 &&
               replyUrls(safe)
             )
-              return accept(safe);
+              return safe;
           }
           retriedLinks = true;
           history.push({
@@ -220,24 +182,14 @@ export async function draft(
     try {
       switch (choice.action) {
         case 'search_group': {
-          trace?.calls.push({
-            name: choice.action,
-            detail: hideMemberLabels(visibleText(choice.query)),
-          });
           const vector = features.embeddings
             ? await gate.embed(choice.query).catch(() => undefined)
             : undefined;
           const query = choice.query;
-          data = memory
-            .search(query, vector, 8)
-            .map((item) => retrieve(item, 'search', 1400, query));
+          data = memory.search(query, vector, 8).map((item) => evidence.add(item, 1400, query));
           break;
         }
         case 'lookup_notes': {
-          trace?.calls.push({
-            name: choice.action,
-            detail: hideMemberLabels(visibleText(choice.query)),
-          });
           const query = choice.query.toLowerCase();
           data = memory
             .notes()
@@ -249,25 +201,17 @@ export async function draft(
         case 'search_web': {
           if (!features.webSearch || searched) throw new Error('Unavailable');
           searched = true;
-          const terms = searchTerms(event.text);
-          trace?.calls.push({ name: choice.action, detail: terms.join(' ') });
-          data = (await gate.search(terms)).map((item) => ({
+          data = (await gate.search(searchTerms(event.text))).map((item) => ({
             url: evidence.link(item.url),
             title: item.title && visibleText(item.title),
             excerpts: item.excerpts.map((text) => visibleText(text)),
           }));
           break;
         }
-        case 'read_page': {
+        case 'read_page':
           if (!features.pages) throw new Error('Unavailable');
-          const url = evidence.resolveLinks(choice.url);
-          trace?.calls.push({
-            name: choice.action,
-            detail: /^\[u\d+\]$/.test(choice.url) ? choice.url : '[link]',
-          });
-          data = visibleText(await readInIsolation(gate, url));
+          data = visibleText(await readInIsolation(gate, evidence.resolveLinks(choice.url)));
           break;
-        }
       }
     } catch {
       data = { error: 'Unavailable or not permitted. Do not assume a result.' };

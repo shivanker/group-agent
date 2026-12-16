@@ -2,7 +2,7 @@ export type AuditRecord = {
   id: number;
   time: number;
   trace: string;
-  component: 'core' | 'playground' | 'adapter' | 'gate';
+  component: 'core' | 'adapter' | 'gate';
   operation: string;
   provider: string | null;
   model: string | null;
