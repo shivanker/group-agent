@@ -88,7 +88,7 @@ async function main() {
   const readOnly =
     ['viewer', 'status', 'logs', 'doctor', 'jobs'].includes(input.command) ||
     (['restore', 'retry-failed'].includes(input.command) && !input.values.commit);
-  const lock = readOnly ? undefined : acquire(input.mode);
+  const lock = readOnly ? undefined : acquire(input.mode, input.command);
   try {
     await run(input);
   } finally {

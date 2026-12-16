@@ -4,6 +4,8 @@ import { type Invocation, OperatorError } from './args.ts';
 import {
   baseServices,
   checkEngine,
+  finishedTool,
+  removeFinishedTools,
   compose,
   containers,
   storageMounted,
@@ -31,10 +33,7 @@ export function status(mode: Mode, list: Container[]) {
 function healthy(list: Container[], service: string) {
   return list.some(
     (row) =>
-      row.service === service &&
-      row.state === 'running' &&
-      row.status.endsWith('(healthy)') &&
-      !row.oneOff,
+      row.service === service && row.state === 'running' && row.health === 'healthy' && !row.oneOff,
   );
 }
 
@@ -50,7 +49,7 @@ export async function doctor(mode: Mode, config: Record<string, string>) {
   console.info(
     'Local settings, private storage, required key files and Docker configuration passed.',
   );
-  const list = containers(mode);
+  const list = containers(mode).filter((row) => !finishedTool(row));
   status(mode, list);
   if (list.length) {
     if (
@@ -120,7 +119,8 @@ export function snapshot(mode: Mode, path?: string) {
 
 export function services(input: Invocation, config: Record<string, string>) {
   const { command, argument, values, mode } = input;
-  const list = containers(mode);
+  const all = containers(mode);
+  const list = all.filter((row) => !finishedTool(row));
   const run = (...args: string[]) => compose(mode, config, args);
   if (command === 'logs') {
     run(
@@ -136,8 +136,16 @@ export function services(input: Invocation, config: Record<string, string>) {
     throw new OperatorError(
       'Close the active pairing, import or replay container before continuing.',
     );
-  if (command === 'stop') {
+  const down = () => {
     if (list.length) run('down');
+    removeFinishedTools(all);
+    if (containers(mode).length)
+      throw new OperatorError(
+        'Containers remain after shutdown. Check status and close any running tools.',
+      );
+  };
+  if (command === 'stop') {
+    down();
     console.info('Stopped group-agent-' + mode + '. Private state was preserved.');
     return;
   }
@@ -198,8 +206,16 @@ export function services(input: Invocation, config: Record<string, string>) {
     throw new OperatorError('Run update on a complete deployment or stop it first.');
   // Build before downtime. Preserve a core-only installation or a stopped one.
   run('build', ...baseServices, 'import', ...(mode === 'live' ? ['whatsapp', 'pair'] : ['replay']));
-  if (active.length) run('down');
-  snapshot(mode);
+  if (all.length) down();
+  try {
+    snapshot(mode);
+  } catch (error) {
+    if (active.length)
+      console.error(
+        'Backup failed during update. Services remain stopped. Check disk space and permissions before restarting.',
+      );
+    throw error;
+  }
   if (active.length) up('--no-build', ...active);
   else console.info('Images built. Services remain stopped.');
 }

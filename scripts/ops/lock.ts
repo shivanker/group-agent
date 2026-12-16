@@ -21,9 +21,9 @@ export function checkRestore(mode: Invocation['mode']) {
 
 // An advisory per-checkout lock for operator actions. A crash or Ctrl+C
 // releases the SQLite lock without requiring stale PID or lock file cleanup.
-export function acquire(mode: Invocation['mode']) {
+export function acquire(mode: Invocation['mode'], command?: Invocation['command']) {
   privateDirectory('private');
-  checkRestore(mode);
+  if (command !== 'stop') checkRestore(mode);
   try {
     return lockFile('private/' + mode + '.lock', 'operator');
   } catch {

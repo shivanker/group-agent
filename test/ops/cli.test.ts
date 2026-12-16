@@ -50,13 +50,15 @@ const fs = require('node:fs');
 const args=process.argv.slice(2);
 if(args[0]==='ps'){
   if(args.some(a=>a.startsWith('volume='))&&fs.existsSync('mounted'))console.log('other-project');
-  for(const service of JSON.parse(fs.readFileSync('running','utf8'))) console.log(JSON.stringify([process.cwd(),service,'running','Up (healthy)',service==='pair'?'True':'False']));
-} else if(args[0]==='info')console.log('[]');
+  for(const service of JSON.parse(fs.readFileSync('running','utf8'))) console.log(JSON.stringify([process.cwd(),service,'running','Up (healthy)',service==='pair'?'True':'False','1'.repeat(64),'healthy']));
+  if(fs.existsSync('exited'))console.log(JSON.stringify([process.cwd(),'import','exited','Exited','True','2'.repeat(64),'none']));
+} else if(args[0]==='rm'&&args.length===2&&args[1]==='2'.repeat(64))fs.unlinkSync('exited');
+else if(args[0]==='info')console.log('[]');
 else if (args[0]==='compose') {
   if (args.includes('run') && args.includes('import'))fs.writeFileSync('received',fs.readFileSync(0));
   fs.appendFileSync('commands',JSON.stringify(args)+'\\n');
   if(args.includes('build') && fs.existsSync('fail-build'))process.exit(23);
-  if(args.includes('down'))fs.writeFileSync('running','[]');
+  if(args.includes('down')&&!fs.existsSync('remain'))fs.writeFileSync('running','[]');
 } else process.exit(1);
 `,
     { mode: 0o700 },
@@ -255,5 +257,25 @@ test(
     assert.match(run(['backup'], 1).output, /Stop this project/);
     assert.match(run(['restore', 'some-copy', '--commit'], 1).output, /Stop this project/);
     assert(!existsSync(path('private/backups')));
+  },
+);
+
+test(
+  'shutdown skips no active tools, clears exited one-offs, verifies down and works after an interrupted restore',
+  { skip },
+  (t) => {
+    const { path, run, running } = fixture(t);
+    running(...base, 'pair');
+    assert.match(run(['stop'], 1).output, /active pairing/);
+    running(...base);
+    mkdirSync(path('private'), { recursive: true });
+    writeFileSync(path('private/restore-live'), '{}');
+    writeFileSync(path('exited'), '');
+    writeFileSync(path('remain'), '');
+    assert.match(run(['stop'], 1).output, /remain after shutdown/);
+    assert(!existsSync(path('exited')));
+    rmSync(path('remain'));
+    assert.match(run(['stop']).output, /Stopped/);
+    assert.match(run(['setup'], 1).output, /interrupted/);
   },
 );

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -18,8 +18,8 @@ test('host deployment pins its project, daemon, profile, and settings even under
 const args=process.argv.slice(2),env=process.env;
 switch(args[0]) {
   case 'info': console.log('["name=rootless"]');break;
-  case 'ps': console.log(JSON.stringify([env.ROOT||process.cwd(),'pair','running','Up','True']));break;
-  case 'compose': console.log(JSON.stringify({args,...Object.fromEntries(['MODE','GATE_NETWORK','GROUP_ID','COMPOSE_FILE','COMPOSE_PROFILES','DOCKER_HOST'].map(k=>[k,env[k]]))}));break;
+  case 'ps': console.log(JSON.stringify([env.ROOT||process.cwd(),'pair','running','Up','True','1'.repeat(64),'healthy']));break;
+  case 'compose': if(env.PWD!==process.cwd())process.exit(4); console.log(JSON.stringify({args,...Object.fromEntries(['MODE','GATE_NETWORK','GROUP_ID','COMPOSE_FILE','COMPOSE_PROFILES','DOCKER_HOST'].map(k=>[k,env[k]]))}));break;
   default:process.exit(2);
 }
 `,
@@ -55,8 +55,18 @@ switch(args[0]) {
   }
   assert.throws(checkEngine, /rootful/);
   assert.deepEqual(containers('live'), [
-    { service: 'pair', state: 'running', status: 'Up', oneOff: true },
+    {
+      service: 'pair',
+      state: 'running',
+      status: 'Up',
+      oneOff: true,
+      id: '1'.repeat(64),
+      health: 'healthy',
+    },
   ]);
+  symlinkSync(process.cwd(), join(bin, 'link'));
+  process.env.ROOT = join(bin, 'link');
+  assert.equal(containers('live').length, 1);
   process.env.ROOT = '/different';
   assert.throws(() => containers('live'), /another checkout/);
   process.env.DOCKER_HOST = 'ssh://remote.invalid';

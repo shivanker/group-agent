@@ -1,13 +1,20 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { parseEnv } from 'node:util';
-import { resolve } from 'node:path';
+import { resolve, isAbsolute } from 'node:path';
 import { OperatorError, type Invocation } from './args.ts';
 import { persistent, ipc } from './layout.ts';
 
 type Mode = Invocation['mode'];
 export const baseServices = ['gate', 'core', 'viewer'];
-export type Container = { service: string; state: string; status: string; oneOff: boolean };
+export type Container = {
+  id: string;
+  service: string;
+  state: string;
+  status: string;
+  health: string;
+  oneOff: boolean;
+};
 
 // Never let a shell export, a stray .env file or an active remote context pick
 // the group, project, Compose file, profiles or daemon on an operator's behalf.
@@ -22,7 +29,7 @@ function environment(config: Record<string, string> = {}) {
   for (const key of Object.keys(env))
     if (key.startsWith('COMPOSE_') || Object.hasOwn(schema, key) || key === 'DOCKER_CONTEXT')
       delete env[key];
-  return { ...env, ...config, DOCKER_HOST: 'unix:///var/run/docker.sock' };
+  return { ...env, ...config, PWD: process.cwd(), DOCKER_HOST: 'unix:///var/run/docker.sock' };
 }
 
 function inspect(args: string[]) {
@@ -43,11 +50,20 @@ export function checkEngine() {
     throw new OperatorError('Use rootful Docker Engine without user namespace remapping.');
 }
 
+function sameCheckout(root: string) {
+  if (root === process.cwd()) return true;
+  try {
+    return isAbsolute(root) && realpathSync(root) === process.cwd();
+  } catch {
+    return false;
+  }
+}
+
 export function containers(mode: Mode): Container[] {
   // Compose ps can omit one-off containers or require a valid .env file.
   // A restore must also work from a fresh checkout without any settings.
   const format =
-    '[{{json (.Label "com.docker.compose.project.working_dir")}},{{json (.Label "com.docker.compose.service")}},{{json .State}},{{json .Status}},{{json (.Label "com.docker.compose.oneoff")}}]';
+    '[{{json (.Label "com.docker.compose.project.working_dir")}},{{json (.Label "com.docker.compose.service")}},{{json .State}},{{json .Status}},{{json (.Label "com.docker.compose.oneoff")}},{{json .ID}},{{json .HealthStatus}}]';
   const lines = inspect([
     'ps',
     '--all',
@@ -59,13 +75,16 @@ export function containers(mode: Mode): Container[] {
   ]);
   return lines
     ? lines.split('\n').map((line) => {
-        const [root, service, state, status, oneOff] = JSON.parse(line);
-        if (root !== process.cwd())
+        const [root, service, state, status, oneOff, id, health] = JSON.parse(line);
+        if (!sameCheckout(root))
           throw new OperatorError(
             'This Docker project belongs to another checkout. Use that directory.',
           );
         if (
           ![...baseServices, 'whatsapp', 'replay', 'pair', 'import'].includes(service) ||
+          typeof id !== 'string' ||
+          !/^[a-f0-9]{64}$/.test(id) ||
+          typeof health !== 'string' ||
           typeof state !== 'string' ||
           typeof status !== 'string' ||
           !['True', 'False'].includes(oneOff)
@@ -73,9 +92,26 @@ export function containers(mode: Mode): Container[] {
           throw new OperatorError(
             'Unexpected container in this Docker project. Check docker ps -a.',
           );
-        return { service, state, status, oneOff: oneOff === 'True' };
+        return { service, state, status, health, id, oneOff: oneOff === 'True' };
       })
     : [];
+}
+
+export function finishedTool(row: Container) {
+  return row.oneOff && ['exited', 'dead'].includes(row.state);
+}
+
+// Compose down leaves stopped run containers behind. Only remove completed
+// one-offs from the verified project, by full ID and without force or volumes.
+export function removeFinishedTools(list: Container[]) {
+  const ids = list.filter(finishedTool).map((row) => row.id);
+  if (
+    ids.length &&
+    spawnSync('docker', ['rm', ...ids], { env: environment(), timeout: 15000 }).status !== 0
+  )
+    throw new OperatorError(
+      'Could not remove a stopped tool container. Check status before continuing.',
+    );
 }
 
 // A manually renamed Compose project can still own the same bind mounts.
@@ -124,6 +160,8 @@ export function compose(
   );
   if (result.status !== 0) {
     process.exitCode = result.signal === 'SIGINT' ? 130 : (result.status ?? 1);
+    if (result.status === 2 && args[0] === 'run' && args.includes('import'))
+      throw new OperatorError('Import rejected. Check the export and options shown above.');
     throw new OperatorError(
       result.signal === 'SIGINT'
         ? 'Interrupted.'
