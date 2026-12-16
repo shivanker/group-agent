@@ -2,6 +2,7 @@
 // checkout without npm ci. Messages name settings and paths, never their values.
 import { lstatSync, readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
+import { OperatorError } from './args.ts';
 
 export type Mode = 'live' | 'demo';
 
@@ -33,7 +34,7 @@ function check(path: string, kind: 'directory' | 'file'): string | undefined {
   } catch {
     return `Cannot inspect ${path}. Check its parent directory permissions.`;
   }
-  return `Unsafe ${path}: expected a private ${kind} owned by the current user, not a link. Rerun setup to repair permissions.`;
+  return `Unsafe ${path}. Use a private ${kind} owned by the current user. Rerun setup to repair permissions.`;
 }
 
 function read(path: string) {
@@ -61,19 +62,21 @@ function validOrigin(value: string) {
 export function readConfig(mode: Mode): Record<string, string> {
   const uid = process.getuid?.(),
     gid = process.getgid?.();
-  if (!uid || !gid) throw new Error('Use an unprivileged Linux user with Docker access.');
+  if (!uid || !gid) throw new OperatorError('Use an unprivileged Linux user with Docker access.');
   const file = '.env.' + mode;
   const issue = check(file, 'file');
-  if (issue) throw new Error(issue);
+  if (issue) throw new OperatorError(issue);
   let env: NodeJS.Dict<string>, known: string[];
   try {
     env = parseEnv(readFileSync(file, 'utf8'));
     known = Object.keys(parseEnv(readFileSync('.env.example', 'utf8')));
   } catch {
-    throw new Error(`Cannot read ${file} or .env.example. Run this from the project directory.`);
+    throw new OperatorError(
+      `Cannot read ${file} or .env.example. Run this from the project directory.`,
+    );
   }
   const expect = (ok: boolean, message: string) => {
-    if (!ok) throw new Error(`${file}: ${message}`);
+    if (!ok) throw new OperatorError(`${file}: ${message}`);
   };
   expect(env.MODE === mode, `set MODE=${mode}.`);
   const network = mode === 'live' ? 'bridge' : 'none';
@@ -141,7 +144,7 @@ export function readiness(mode: Mode, config: Record<string, string>): string[] 
         check(path, 'file') ??
           (/^[a-f0-9]{64}$/.test(read(path))
             ? undefined
-            : `${path} must hold one 64-character lowercase hex secret. Restore it from a backup; setup never replaces existing secrets.`),
+            : `${path} must hold one 64-character lowercase hex secret. Restore it from a backup. Setup preserves existing secrets.`),
       );
     }
     for (const name of providers) {
