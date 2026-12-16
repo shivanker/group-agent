@@ -307,3 +307,57 @@ test('an answer that cites more sources than fit keeps the first ones', async (t
   assert.match(reply, /Status update number 1\b/);
   assert.equal(turns, 1);
 });
+
+test('a repository lookup is cited by reference and stays off without configured repositories', async (t) => {
+  const memory = memoryFor(t);
+  memory.ingest(question(1, '@123456789 any open issues about login?'));
+  const issue = 'https://github.com/acme/widgets/issues/7';
+  const lookups: unknown[] = [];
+  let turn = 0;
+  const gate = fakeGate({
+    github: async (request) => {
+      lookups.push(request);
+      return {
+        total: 1,
+        items: [
+          {
+            number: 7,
+            title: 'Login fails, see https://private.example/trace?token=CANARY and main.py',
+            url: issue,
+          },
+        ],
+      };
+    },
+    complete: async ({ prompt }) => {
+      const context = JSON.parse(prompt);
+      assert.deepEqual(context.github, ['acme/widgets']);
+      if (turn++ === 0)
+        return '{"action":"github","repo":"acme/widgets","query":"issues","text":"login"}';
+      const result = context.history[0].result;
+      assert.match(result, /Login fails, see \[link\] and main\.py/);
+      assert.match(result, /"url":"\[u1\]"/);
+      assert.doesNotMatch(prompt, /CANARY|private\.example|github\.com/);
+      return '{"action":"answer","text":"One open issue, number 7: [u1]"}';
+    },
+  });
+  const enabled = { ...features, github: ['acme/widgets'] };
+  assert.equal(
+    await answer(memory, memory.claim()!, gate, enabled),
+    'One open issue, number 7: ' + issue,
+  );
+  assert.deepEqual(lookups, [{ repo: 'acme/widgets', query: 'issues', text: 'login' }]);
+
+  memory.ingest(question(2, '@123456789 and now?'));
+  turn = 0;
+  const off = fakeGate({
+    complete: async ({ prompt }) => {
+      const context = JSON.parse(prompt);
+      assert.deepEqual(context.github, []);
+      if (turn++ === 0) return '{"action":"github","repo":"acme/widgets","query":"overview"}';
+      assert.match(context.history[0].result, /Unavailable or not permitted/);
+      return '{"action":"answer","text":"I cannot check that."}';
+    },
+  });
+  assert.equal(await answer(memory, memory.claim()!, off, features), 'I cannot check that.');
+  assert.equal(lookups.length, 1);
+});

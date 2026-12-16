@@ -50,6 +50,7 @@ These pairing instructions use the default Baileys transport. For an existing GO
 | `READ_PAGES`                          | `true`                   | Fetch eligible links and allow page reads through the gate. Shared URLs can trigger requests even without a tag.                                                            |
 | `WEB_SEARCH`                          | `false`                  | Allow a model to request one search per answer attempt using reduced terms from the question.                                                                               |
 | `FETCH_IMPORTED_LINKS`                | `false`                  | Allow page reads for imports and historical deliveries. It does not reschedule work for previously imported messages.                                                       |
+| `GITHUB_REPOS`                        | blank                    | Let an answer read these repositories. See [GitHub lookups](#github-lookups).                                                                                               |
 
 To use just Anthropic, set both providers to `anthropic` and turn both OpenAI-only operations off. Use provider-side spending limits. In particular, a large import can generate one embedding per message, a smart consolidation every 20 originals and optional reads for every approved link. Disconnects or crashes can repeat billed calls.
 
@@ -118,6 +119,17 @@ Before the core stores a live or imported message, it replaces credentials in th
 
 This lowers the chance that a shared password ends up in search, notes or an answer. It is not a guarantee. The quick model's provider still receives the text that is screened and the files that are described. A secret written without any hint, such as a bare word sent after a question, passes through. The adapter's queue and WhatsApp itself keep the original message.
 
+## GitHub lookups
+
+Optional. An answer to a tagged question can then read the listed repositories: an overview with the latest commits and CI runs, issues, pull requests, commits, branches and files. It finds a file by its path, because GitHub offers no reliable content search for private repositories. The agent cannot write to GitHub.
+
+1. Create a token that can read the repositories. If its account owns them, use a fine-grained token limited to those repositories with read-only Contents, Issues, Pull requests and Actions. A collaborator on another account's repository needs a classic token with the `repo` scope, which GitHub cannot narrow. Read [what the gate enforces](../SECURITY.md#what-the-gate-enforces) first.
+2. Put the token alone on one line in `secrets/live/github`. On an older checkout, run `./agent setup` to create the empty file.
+3. Set `GITHUB_REPOS` in `.env.live` to at most eight `owner/name` repositories separated by commas, such as `GITHUB_REPOS=acme/widgets,acme/tools`.
+4. Run `./agent doctor`, then `./agent restart` to recreate the gate and core.
+
+Every group member can ask for anything the token can read in those repositories, and the answer model receives it. Each request appears in the viewer under the provider `github`. Clear `GITHUB_REPOS` and restart to switch lookups off.
+
 ## Private viewer access
 
 The default listener is published only on `127.0.0.1`. For remote use, [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) can proxy an HTTPS port to that loopback address. Anyone allowed to reach this port by your tailnet policy can read the audit. Keep it off public Funnel routes.
@@ -176,7 +188,7 @@ The CLI stages and verifies the copy before swapping it into place. On live rest
 ## Updates and recovery
 
 - The live adapter service and Compose profile changed from `whatsapp` to `baileys`. If you run the old service, use `./agent stop` from the old checkout before upgrading. Then run `./agent update` and `./agent start` with the new code. The session stays in `data/live/adapter/whatsapp/state.sqlite`. No re-pairing is needed for the rename.
-- To upgrade an older checkout for the first time, run `./agent setup` to add the operator key and preserve existing files, then `./agent doctor` and `./agent update`. Use `--demo` throughout for the demo. Check that existing keys are intact before setup. It cannot reconstruct a lost member key. If an old running core rejects the new operator key during this first check, update the images and run doctor again.
+- To upgrade an older checkout for the first time, run `./agent setup` to add the operator key and the empty GitHub token file and preserve existing files, then `./agent doctor` and `./agent update`. Use `--demo` throughout for the demo. Check that existing keys are intact before setup. It cannot reconstruct a lost member key. If an old running core rejects the new operator key during this first check, update the images and run doctor again.
 - For subsequent updates, check out the desired revision yourself. `./agent update` builds local sources before downtime. It leaves the current deployment running if the build fails. After the build it checks storage permissions and space, stops running services, makes a verified private backup, and brings back the same set, including the adapter only if previously running. A stopped deployment stays stopped. If backup or startup fails, check status and logs before taking further action. Keep space for the images and another full copy of the data.
 - If a restore fails during the swap, the CLI attempts to undo each move. A crash or failed rollback can leave `private/restore-live` or `private/restore-demo`. Keep services stopped. The marker lists the staging and previous directories. Preserve these and the current files. Restore a known complete backup in a fresh checkout. Never bypass the marker to start a partially replaced deployment.
 - For a terminal disconnect, check the phone's linked devices and review [adapter recovery](../packages/baileys/README.md) before re-linking. Do not delete a running service's database, lock or socket. For retirement, withdraw any Serve route, unlink the phone and revoke provider keys.

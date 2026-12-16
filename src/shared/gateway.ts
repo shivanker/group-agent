@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { githubRequest, type GithubRequest } from './github.ts';
 import type { ModelClient } from './models.ts';
 import { callLocal, type Endpoint } from './rpc.ts';
 import { resultSchema, type SearchResult } from './search.ts';
@@ -45,11 +46,13 @@ export const operation = z.discriminatedUnion('op', [
     trace: traceId,
     terms: z.array(z.string().max(100)).max(10),
   }),
+  z.strictObject({ op: z.literal('github'), trace: traceId, ...githubRequest.shape }),
 ]);
 
 export interface Gateway extends ModelClient {
   read(url: string): Promise<string>;
   search(terms: string[]): Promise<SearchResult[]>;
+  github(request: GithubRequest): Promise<unknown>;
 }
 
 export function remoteGate(endpoint: Endpoint, trace: string): Gateway {
@@ -74,5 +77,6 @@ export function remoteGate(endpoint: Endpoint, trace: string): Gateway {
     embed: async (text) => z.array(z.number()).parse(await call({ op: 'embed', text })),
     read: async (url) => z.string().parse(await call({ op: 'page', url })),
     search: async (terms) => z.array(resultSchema).parse(await call({ op: 'search', terms })),
+    github: (request) => call({ op: 'github', ...request }),
   };
 }

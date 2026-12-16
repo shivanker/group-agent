@@ -72,7 +72,7 @@ Maintain a `latest` preset for each provider's smart and quick model lines, plus
 
 Use a deterministic check on live platform mention metadata. Quoted tags, plain names, spoken names, replies without a tag, imports and the agent's own messages do not qualify.
 
-For a direct tag, load recent conversation, the notes index and any quoted message. Run a provider-independent tool loop with group search, note lookup, web search and permitted page fetches. An explicit “remember this” can write a cited note. Give the model no shell, arbitrary file access or messaging tools. Return one answer through the bound reply handle.
+For a direct tag, load recent conversation, the notes index and any quoted message. Run a provider-independent tool loop with group search, note lookup, web search and permitted page fetches. An operator can also list GitHub repositories for read-only lookups through the gate. An explicit “remember this” can write a cited note. Give the model no shell, arbitrary file access or messaging tools. Return one answer through the bound reply handle.
 
 ## Internet access and request viewer
 

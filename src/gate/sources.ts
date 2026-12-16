@@ -103,6 +103,9 @@ export class Sources {
   searched(trace: string, url: string) {
     this.#grant('search ' + trace, url, false);
   }
+  github(trace: string, url: string) {
+    this.#grant('github ' + trace, url, false);
+  }
   find(url: string, includeHistory = false): string | undefined {
     const row = this.#db
       .prepare(

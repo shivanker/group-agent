@@ -59,6 +59,7 @@ export function fakeGate(overrides: Partial<Gateway> = {}): Gateway {
     embed: unexpected,
     read: unexpected,
     search: unexpected,
+    github: unexpected,
     ...overrides,
   };
 }

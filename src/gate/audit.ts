@@ -10,6 +10,7 @@ type Operation =
   | 'embed'
   | 'page'
   | 'search'
+  | 'github'
   | 'reply-link'
   | 'tunnel'
   | 'rpc';
@@ -18,7 +19,7 @@ type Attempt = {
   component?: AuditEntry['component'];
   operation: Operation;
   method: 'GET' | 'POST' | 'DELETE' | 'CONNECT' | 'CHECK';
-  provider?: 'openai' | 'anthropic' | 'parallel' | 'whatsapp' | 'offline';
+  provider?: 'openai' | 'anthropic' | 'parallel' | 'github' | 'whatsapp' | 'offline';
   model?: string;
   url?: URL;
   source?: string;
@@ -35,6 +36,8 @@ type Reason =
   | 'search disabled'
   | 'page reading disabled'
   | 'provider disabled'
+  | 'github disabled'
+  | 'repository not configured'
   | 'invalid search terms'
   | 'too many redirects'
   | 'unsupported input'

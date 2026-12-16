@@ -31,6 +31,7 @@ x-settings: &settings
   READ_PAGES: '${READ_PAGES:-true}'
   WEB_SEARCH: '${WEB_SEARCH:-false}'
   FETCH_IMPORTED_LINKS: '${FETCH_IMPORTED_LINKS:-false}'
+  GITHUB_REPOS: ${GITHUB_REPOS:-}
 
 x-health: &health
   interval: 20s
@@ -48,7 +49,7 @@ services:
     environment:
       <<: *settings
       AUDIT_DAYS: '${AUDIT_DAYS:-30}'
-    secrets: [gate-core, gate-adapter, import, openai, anthropic]
+    secrets: [gate-core, gate-adapter, import, openai, anthropic, github]
     volumes:
       - ./data/${MODE:-demo}/gate:/state
       - ./data/${MODE:-demo}/audit:/audit
@@ -176,3 +177,4 @@ secrets:
   operator: { file: './secrets/${MODE:-demo}/operator' }
   openai: { file: './secrets/${MODE:-demo}/openai' }
   anthropic: { file: './secrets/${MODE:-demo}/anthropic' }
+  github: { file: './secrets/${MODE:-demo}/github' }

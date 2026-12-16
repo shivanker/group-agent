@@ -75,6 +75,9 @@ test('the two gate sockets cannot exchange capabilities or add model-controlled 
   await callLocal(adapter, '/v1/post', post);
   assert.equal(await client.read(url), 'public page');
   await assert.rejects(client.search(['private']), { status: 403 });
+  await assert.rejects(client.github({ repo: 'acme/widgets', query: 'overview' }), {
+    status: 403,
+  });
   await assert.rejects(callLocal(adapter, '/v1/check-reply', { trace, text: url + '2' }), {
     status: 403,
   });

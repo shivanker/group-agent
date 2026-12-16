@@ -64,7 +64,7 @@ function fixture(t: TestContext, mode: Mode) {
     'operator',
   ])
     write(name, randomBytes(32).toString('hex') + '\n');
-  for (const name of ['openai', 'anthropic']) write(name, '');
+  for (const name of ['openai', 'anthropic', 'github']) write(name, '');
   return { env, write, check: () => readiness(mode, readConfig(mode)) };
 }
 
@@ -136,6 +136,21 @@ test('live readiness requires a group and the keys the gate needs', { skip }, (t
   });
   write('openai', '');
   write('anthropic', secret);
+  assert.deepEqual(check(), []);
+  const live = {
+    GROUP_ID: '123456@g.us',
+    SMART_PROVIDER: 'anthropic',
+    QUICK_PROVIDER: 'anthropic',
+    TRANSCRIPTION_MODEL: 'off',
+    EMBEDDING_MODEL: 'off',
+  };
+  env({ ...live, GITHUB_REPOS: 'acme/widgets, https://github.com/acme/tools' });
+  assert.match(check().join(), /GITHUB_REPOS in \.env\.live must be blank or up to eight/);
+  env({ ...live, GITHUB_REPOS: 'acme/widgets,acme/tools' });
+  assert.deepEqual(check(), [
+    'Put a GitHub token that can read the GITHUB_REPOS repositories alone on one line in secrets/live/github, or clear GITHUB_REPOS in .env.live.',
+  ]);
+  write('github', 'synthetic-token\n');
   assert.deepEqual(check(), []);
 });
 

@@ -3,6 +3,7 @@ import { importSpool } from '../core/media/spool.ts';
 import { coreServer } from '../core/server.ts';
 import { runWorkers } from '../core/worker.ts';
 import { remoteGate } from '../shared/gateway.ts';
+import { parseRepos } from '../shared/github.ts';
 import { operatorToken } from '../shared/operator.ts';
 import { nativeVideoLimit, resolvePresets } from '../shared/presets.ts';
 import { listenLocal } from '../shared/rpc.ts';
@@ -17,6 +18,7 @@ run(async () => {
     transcription: config.transcription !== null,
     pages: !directTagsOnly && flag('READ_PAGES'),
     webSearch: !directTagsOnly && flag('WEB_SEARCH'),
+    github: demo ? [] : parseRepos(process.env.GITHUB_REPOS),
     nativeVideoMaxBytes: nativeVideoLimit(config),
   };
   const gate = endpoint('gate-core'),

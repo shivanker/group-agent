@@ -10,17 +10,17 @@ The [local HTTP layer](src/shared/rpc.ts) uses separate socket directories, per-
 
 The optional [GOWA host adapter](packages/gowa/README.md) uses the same core and gate Unix sockets. Its systemd user unit limits home directory access with `ProtectHome=tmpfs` and specific bind mounts. It does not isolate the network. The adapter shares REST credentials and a webhook signing secret with GOWA v9.12.3. It verifies signed webhooks over loopback and filters events to one group. **The gate neither controls nor audits GOWA’s own network traffic.**
 
-| Caller                      | Allowed operations                                                                            |
-| --------------------------- | --------------------------------------------------------------------------------------------- |
-| Adapter → core              | Deliver one scoped event                                                                      |
-| Core → adapter              | Check a reply handle, retrieve media, submit a bound reply and check health                   |
-| Adapter → gate              | Register posted URLs, verify reply links and request restricted CONNECT (Baileys only)        |
-| Core → gate                 | Request a configured completion, embedding, transcription, approved page or structured search |
-| Import tool → core and gate | Preview or commit historical messages and register imported URLs with a separate secret       |
+| Caller                      | Allowed operations                                                                                           |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Adapter → core              | Deliver one scoped event                                                                                     |
+| Core → adapter              | Check a reply handle, retrieve media, submit a bound reply and check health                                  |
+| Adapter → gate              | Register posted URLs, verify reply links and request restricted CONNECT (Baileys only)                       |
+| Core → gate                 | Request a configured completion, embedding, transcription, approved page, structured search or GitHub lookup |
+| Import tool → core and gate | Preview or commit historical messages and register imported URLs with a separate secret                      |
 
 The [host CLI](scripts/agent.ts) uses a separate operator credential to read aggregate job counts and requeue failed background work. Only the core mounts this credential. The CLI binds requests to the configured group. Neither the adapter, import tools nor the viewer have this access. Replies cannot be manually requeued.
 
-The [model loop](src/core/answer.ts) can search group memory, look up notes, request a web search, read a permitted page or return an answer. It has five turns. It has no shell, file access, arbitrary HTTP tool, write tool or destination picker. Notes are untrusted evidence. Only a literal direct command writes an instruction. The adapter decides the destination and consumes the handle durably before sending. Baileys disables automatic link previews.
+The [model loop](src/core/answer.ts) can search group memory, look up notes, request a web search, read a permitted page, read a configured GitHub repository or return an answer. It has five turns, or eight when GitHub lookups are enabled. It has no shell, file access, arbitrary HTTP tool, write tool or destination picker. Notes are untrusted evidence. Only a literal direct command writes an instruction. The adapter decides the destination and consumes the handle durably before sending. Baileys disables automatic link previews.
 
 ## What the gate enforces
 
@@ -30,6 +30,7 @@ The [model loop](src/core/answer.ts) can search group memory, look up notes, req
 - [Page reads](src/gate/pages.ts) require a current grant at every hop, including a redirect to HTTPS or a new hostname. Shorteners and ordinary redirects can therefore fail. The [transport](src/gate/network.ts) accepts HTTP(S) on default ports, rejects private and special-use addresses, checks every DNS answer, pins a public address and preserves the original TLS identity. No automatic redirects or cookies. Page bodies are limited to 1 MiB and four redirects, with a separate per-hop timeout. A tool-free reader summarizes text without group memory.
 - [Reply links](src/shared/links.ts) must pass the exact URL and destination checks too. If the parser recognizes only part of a URL, the agent masks the whole token and grants no access to the prefix. Ambiguous links, including bare domains, can cause a reply to omit the link or withhold the answer. DNS checks may disclose the hostname to a resolver even when page reading is disabled.
 - [Web search](src/gate/search.ts) uses one fixed Parallel MCP tool. The query uses at most six terms and 80 characters derived from the current tag. The gate permits five search sessions per minute. Names and private terms can still leave the group. Search is off by default.
+- [GitHub lookups](src/gate/github.ts) stay off until `GITHUB_REPOS` lists repositories. The gate keeps the token and sends only GET requests to `api.github.com`. Each one is a fixed query for a listed repository: an overview, issues, pull requests, commits, branches, CI runs, a file or directory, or the file paths that match keywords. A path cannot leave the repository and search keywords cannot carry a qualifier. A reply can cite only links to a listed repository that a lookup returned. **Every member who can tag the agent can read whatever the token can read there, including source code, and the model provider receives it.** A classic token reaches every repository of its account, with write access. Only the gate narrows it. Where the repository owner can issue one, use a fine-grained read-only token instead. Keywords from the question go to GitHub.
 
 ## Data handling
 

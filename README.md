@@ -55,7 +55,7 @@ A single always-on Linux machine runs the linked-device connection, local worker
 
 A second worker handles replies while enrichment runs. The core waits up to 90 seconds from a tag for its own or quoted evidence, then reports pending or failed processing. Edits and deletes remove stale evidence from active retrieval and invalidate affected claims. **The source database retains revisions.**
 
-Memory combines SQLite FTS5 with optional exact cosine search and nearby messages. Every 20 accepted originals, a consolidation job can write cited notes on people, projects, decisions and open items. Markdown files under `data/<mode>/core/notes/` are generated from SQLite. A directly tagged `remember this: …` command can save a standing preference. Documents, web pages and model output cannot change permissions.
+Memory combines SQLite FTS5 with optional exact cosine search and nearby messages. Every 20 accepted originals, a consolidation job can write cited notes on people, projects, decisions and open items. Markdown files under `data/<mode>/core/notes/` are generated from SQLite. A directly tagged `remember this: …` command can save a standing preference. Optional [GitHub lookups](docs/operations.md#github-lookups) let an answer read issues, pull requests, commits, CI runs and code in listed repositories. Documents, web pages and model output cannot change permissions.
 
 The [provider guide](docs/models.md) covers independent smart and quick roles, mixed OpenAI and Anthropic deployments, speech and embeddings, and native video versus sampled frames. External search is opt-in. [Benchmark results](docs/benchmark.md) describe memory use and latency with synthetic history.
 

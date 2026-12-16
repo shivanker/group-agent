@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { parseRepos } from '../shared/github.ts';
 import { resolvePresets } from '../shared/presets.ts';
 import { listenLocal } from '../shared/rpc.ts';
 import { Audit } from '../gate/audit.ts';
@@ -26,6 +27,12 @@ run(async () => {
       throw error;
     }
   }
+  const repos = demo ? [] : parseRepos(process.env.GITHUB_REPOS);
+  const token = repos.length ? readFileSync('/run/secrets/github', 'utf8').trim() : '';
+  if (repos.length && !token) {
+    console.error('Missing GitHub token');
+    throw new Error('GitHub token');
+  }
   const sources = new Sources('/state/sources.sqlite', group);
   const audit = new Audit('/audit/requests.sqlite', Number(process.env.AUDIT_DAYS ?? 30));
   const prune = setInterval(() => audit.prune(), 3600_000);
@@ -35,6 +42,7 @@ run(async () => {
     models: (trace) =>
       demo ? offlineModels(audit, trace) : providers({ audit, presets, keys }, trace),
     search: !demo && flag('WEB_SEARCH'),
+    github: repos.length ? { repos, token } : undefined,
     pages: flag('READ_PAGES'),
     fetchImportedLinks: flag('FETCH_IMPORTED_LINKS'),
     transport: demo ? offlineTransport : undefined,
@@ -49,7 +57,7 @@ run(async () => {
   console.info(
     demo
       ? 'Offline demo. Only synthetic responses are enabled.'
-      : JSON.stringify({ models: presets }),
+      : JSON.stringify({ models: presets, github: repos }),
   );
   onShutdown(() => {
     clearInterval(prune);

@@ -3,7 +3,7 @@
 import { lstatSync, readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 import { OperatorError } from './args.ts';
-import { persistent, ipc, providers, serviceSecrets } from './layout.ts';
+import { persistent, ipc, optionalKeys, providers, serviceSecrets } from './layout.ts';
 
 export type Mode = 'live' | 'demo';
 
@@ -125,6 +125,20 @@ export function readiness(mode: Mode, config: Record<string, string>): string[] 
   for (const key of ['SMART_MODEL', 'QUICK_MODEL', 'TRANSCRIPTION_MODEL', 'EMBEDDING_MODEL'])
     if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(get(key)))
       add(`${key} in ${file} must be a model ID of letters, digits, dots, underscores and dashes.`);
+  // Mirrors parseRepos in src/shared/github.ts, which needs installed dependencies.
+  const repos = (config.GITHUB_REPOS ?? '')
+    .split(',')
+    .map((name) => name.trim())
+    .filter(Boolean);
+  if (
+    repos.length > 8 ||
+    repos.some(
+      (name) => !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/.test(name),
+    )
+  )
+    add(
+      `GITHUB_REPOS in ${file} must be blank or up to eight owner/name repositories separated by commas.`,
+    );
   const days = get('AUDIT_DAYS');
   if (!/^\d+$/.test(days) || +days < 1 || +days > 3650)
     add(`Set AUDIT_DAYS in ${file} to a whole number of days from 1 to 3650.`);
@@ -167,6 +181,15 @@ export function readiness(mode: Mode, config: Record<string, string>): string[] 
         checkPrivate(path, 'file') ??
           (mode === 'live' && required.has(name) && !read(path)
             ? `Put the ${name} API key alone on one line in ${path}, or change the provider and model settings in ${file} so ${name} is unused.`
+            : undefined),
+      );
+    }
+    for (const name of optionalKeys) {
+      const path = `secrets/${mode}/${name}`;
+      add(
+        checkPrivate(path, 'file') ??
+          (mode === 'live' && repos.length && !read(path)
+            ? `Put a GitHub token that can read the GITHUB_REPOS repositories alone on one line in ${path}, or clear GITHUB_REPOS in ${file}.`
             : undefined),
       );
     }

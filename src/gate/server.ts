@@ -4,11 +4,13 @@ import type { ModelClient } from '../shared/models.ts';
 import { postSchema } from '../shared/provenance.ts';
 import { RpcError, rpcServer } from '../shared/rpc.ts';
 import { Denied } from './audit.ts';
+import { github, type GithubPolicy } from './github.ts';
 import { checkReply, readPage, type WebPolicy } from './pages.ts';
 import { searchWeb } from './search.ts';
 import { attachTunnel } from './tunnel.ts';
 
 export type GateConfig = WebPolicy & {
+  github?: GithubPolicy['github'];
   models: (trace: string) => ModelClient;
   coreToken: string;
   adapterToken: string;
@@ -30,6 +32,10 @@ async function execute(config: GateConfig, args: z.infer<typeof operation>) {
       return readPage(config, args.trace, args.url);
     case 'search':
       return searchWeb(config, args.trace, args.terms);
+    case 'github': {
+      const { op: _op, trace, ...request } = args;
+      return github(config, trace, request);
+    }
     case 'complete':
       return models.complete({
         role: args.role,

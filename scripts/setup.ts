@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { chmodSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { persistent, ipc, providers, serviceSecrets } from './ops/layout.ts';
+import { persistent, ipc, optionalKeys, providers, serviceSecrets } from './ops/layout.ts';
 
 process.chdir(fileURLToPath(new URL('..', import.meta.url)));
 process.umask(0o077);
@@ -32,7 +32,7 @@ for (const dir of [...persistent, ...ipc]) ensure(`data/${mode}/${dir}`);
 for (const name of serviceSecrets) {
   ensure(`secrets/${mode}/${name}`, randomBytes(32).toString('hex') + '\n');
 }
-for (const provider of providers) ensure(`secrets/${mode}/${provider}`, '');
+for (const key of [...providers, ...optionalKeys]) ensure(`secrets/${mode}/${key}`, '');
 const template = readFileSync('.env.example', 'utf8')
   .replace('MODE=demo', 'MODE=' + mode)
   .replace('RUN_AS=1000:1000', `RUN_AS=${uid}:${gid}`)
