@@ -3,6 +3,7 @@ import {
   eventSchema,
   id,
   isDirectTag,
+  isReplyToSelf,
   type Attachment,
   type ChatEvent,
 } from '../../shared/event.ts';
@@ -169,7 +170,11 @@ export class Memory extends MemoryReader {
         return true;
       }
       indexPassage(db, source, event.text);
-      const canReply = isDirectTag(event) && !!event.replyHandle;
+      // An untagged reply to the agent goes to a model before anyone asked. Direct tags only
+      // promises that no such message does.
+      const canReply =
+        !!event.replyHandle &&
+        (isDirectTag(event) || (isReplyToSelf(event) && !this.#options.directTagsOnly));
       if (this.#options.directTagsOnly && !canReply) return true;
       const add = (
         job: Job['kind'],

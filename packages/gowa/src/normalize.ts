@@ -4,7 +4,7 @@ import {
   attachmentSchema,
   eventSchema,
   id,
-  isDirectTag,
+  isAddressed,
   type Attachment,
   type ChatEvent,
 } from '../../../src/shared/event.ts';
@@ -96,7 +96,12 @@ function target(event: unknown, p: Fields): [ChatEvent['kind'], unknown] | undef
 }
 
 // The caller verifies the webhook signature before parsing and enforces freshness.
-export function normalize(input: unknown, scope: Scope): Incoming<MediaRef> | undefined {
+export function normalize(
+  input: unknown,
+  scope: Scope,
+  /** Whether the adapter itself sent the message with this ID. */
+  sent: (messageId: string) => boolean = () => false,
+): Incoming<MediaRef> | undefined {
   const { groupId, deviceId, self } = scope;
   const lid = user(scope.lid);
   if (
@@ -162,11 +167,12 @@ export function normalize(input: unknown, scope: Scope): Incoming<MediaRef> | un
     mentions,
     mentionsSelf: mentions.some(mine),
     ...(quotedId ? { quotedId } : {}),
+    ...(quotedId && sent(quotedId) ? { quotesSelf: true } : {}),
     attachments: body?.attachment ? [body.attachment] : [],
   });
   if (!parsed.success) return;
   const event = parsed.data;
-  if (isDirectTag(event) && p.is_from_me === false) event.replyHandle = handle();
+  if (isAddressed(event) && p.is_from_me === false) event.replyHandle = handle();
   // GOWA omits the target author on revokes. Honor in-group deletions
   // including admin removals. Edits still require the original author.
   return {

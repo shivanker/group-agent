@@ -829,3 +829,67 @@ test('a delayed notify batch after downtime cannot trigger a stale reply', async
   assert.equal(events[0]?.origin, 'history');
   assert.equal(events[0]?.replyHandle, undefined);
 });
+
+test("a sent reply is recorded as the account's own message and only a live quote of it gets a handle", async (t) => {
+  const { events, start } = setup(t);
+  const sent: unknown[] = [];
+  const send: WASocket['sendMessage'] = async (...args) => {
+    sent.push(args[2]?.quoted?.key.id);
+    return { key: { remoteJid: groupId, fromMe: true, id: 'sent' + sent.length } };
+  };
+  const first = start(send);
+  first.ev.emit('messages.upsert', { type: 'notify', messages: [frame] });
+  await first.api.reply(events[0]!.replyHandle!, 'Monday');
+  await setImmediate();
+  const { eventId, ...own } = events[1]!;
+  assert.match(eventId, /^[0-9a-f]{64}$/);
+  assert.deepEqual(own, {
+    groupId,
+    messageId: 'sent1',
+    senderId: '333@s.whatsapp.net',
+    timestamp: 100_000,
+    kind: 'message',
+    origin: 'live',
+    fromMe: true,
+    forwarded: false,
+    text: 'Monday',
+    mentions: [],
+    mentionsSelf: false,
+    quotedId: 'id1',
+    attachments: [],
+  });
+  await first.api.close();
+
+  const { ev, api } = start(send);
+  const quote = (id: string, stanzaId: string, context = {}, fromMe = false): WAMessage => ({
+    key: { ...key, id, fromMe },
+    messageTimestamp: 100,
+    message: {
+      extendedTextMessage: {
+        text: 'why?',
+        contextInfo: { stanzaId, quotedMessage: { conversation: 'SECRET' }, ...context },
+      },
+    },
+  });
+  ev.emit('messages.upsert', {
+    type: 'notify',
+    messages: [
+      quote('other', 'id1'),
+      quote('forwarded', 'sent1', { isForwarded: true }),
+      quote('mine', 'sent1', {}, true),
+      quote('elsewhere', 'sent1', { remoteJid: '400@g.us' }),
+    ],
+  });
+  ev.emit('messages.upsert', { type: 'append', messages: [quote('old', 'sent1')] });
+  ev.emit('messages.upsert', { type: 'notify', messages: [quote('live', 'sent1')] });
+  await t.waitFor(() => assert.equal(events.length, 8));
+  for (const event of events.slice(2, 7)) {
+    assert.equal(event.replyHandle, undefined);
+    assert.ok(!JSON.stringify(event).includes('SECRET'));
+  }
+  const { messageId, quotesSelf, mentionsSelf, replyHandle } = events[7]!;
+  assert.deepEqual([messageId, quotesSelf, mentionsSelf], ['live', true, false]);
+  await api.reply(replyHandle!, 'Because the schedule changed');
+  assert.deepEqual(sent, ['id1', 'live']);
+  await t.waitFor(() => assert.equal(events[8]?.quotedId, 'live'));
+});

@@ -32,6 +32,8 @@ export const eventSchema = z.strictObject({
   mentions: z.array(id).max(2048),
   mentionsSelf: z.boolean(),
   quotedId: id.optional(),
+  /** The adapter sets this when quotedId is a reply that it sent itself. */
+  quotesSelf: z.boolean().optional(),
   attachments: z.array(attachmentSchema).max(16),
   replyHandle: handle.optional(),
 });
@@ -48,4 +50,21 @@ export function isDirectTag(event: ChatEvent): boolean {
     event.mentionsSelf &&
     event.mentions.length > 0
   );
+}
+
+// A member's live reply to one of the agent's own messages, without a tag. It gets a reply
+// handle like a tag does, but the core first asks the quick model whether to answer.
+export function isReplyToSelf(event: ChatEvent): boolean {
+  return (
+    event.kind === 'message' &&
+    event.origin === 'live' &&
+    !event.fromMe &&
+    !event.forwarded &&
+    !!event.quotesSelf &&
+    !!event.quotedId
+  );
+}
+
+export function isAddressed(event: ChatEvent): boolean {
+  return isDirectTag(event) || isReplyToSelf(event);
 }

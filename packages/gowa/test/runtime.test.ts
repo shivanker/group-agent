@@ -232,3 +232,50 @@ test('intake delivers only the final revision of edited or revoked messages', as
   assert.equal(deletion.text, '');
   assert.deepEqual(posts, [postFromEvent(edit), postFromEvent(deletion)]);
 });
+
+test('a sent reply is recorded once and only a live quote of it authorizes another reply', async (t) => {
+  const { start, next, client, events, sent } = await setup(t);
+  const post = await start('live');
+  assert.ok((await post()).ok);
+  const tag = await next();
+  await client.reply(tag.replyHandle!, 'answer @123', trace);
+  const { eventId, timestamp, ...own } = await next();
+  assert.ok(Math.abs(Date.now() - timestamp) < 5000);
+  assert.deepEqual(own, {
+    groupId,
+    messageId: 'sent',
+    senderId: self,
+    kind: 'message',
+    origin: 'live',
+    fromMe: true,
+    forwarded: false,
+    text: 'answer ＠123',
+    mentions: [],
+    mentionsSelf: false,
+    quotedId: 'ONE',
+    attachments: [],
+  });
+  // If GOWA reported its own send as well, the core would not see it twice.
+  const echo = { id: 'sent', from: self, is_from_me: true, body: 'answer ＠123', mentions: [] };
+  assert.ok((await post(echo)).ok);
+  const untagged = { mentions: [], body: 'why?', quoted_body: 'SECRET' };
+  for (const fields of [
+    { id: 'OTHER', replied_to_id: 'ONE' },
+    { id: 'FORWARDED', replied_to_id: 'sent', forwarded: true },
+    { id: 'MINE', replied_to_id: 'sent', is_from_me: true },
+    { id: 'UNKNOWN', replied_to_id: 'sent', is_from_me: undefined },
+  ]) {
+    assert.ok((await post({ ...untagged, ...fields })).ok);
+    const event = await next();
+    assert.equal(event.messageId, fields.id);
+    assert.equal(event.replyHandle, undefined);
+  }
+  assert.ok((await post({ ...untagged, id: 'QUOTE', replied_to_id: 'sent' })).ok);
+  const quote = await next();
+  assert.ok(!JSON.stringify(quote).includes('SECRET'));
+  assert.deepEqual([quote.messageId, quote.quotesSelf, quote.mentionsSelf], ['QUOTE', true, false]);
+  await client.reply(quote.replyHandle!, 'because', trace);
+  await assert.rejects(client.reply(quote.replyHandle!, 'again', trace), { status: 410 });
+  assert.deepEqual(sent[1], { phone: groupId, message: 'because', reply_message_id: 'QUOTE' });
+  assert.deepEqual(events, []);
+});

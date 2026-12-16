@@ -13,7 +13,7 @@ import { type ChatEvent } from '../../../src/shared/event.ts';
 import { forward } from '../../../src/transport/queue.ts';
 import { GateAgent, mediaHost, socketHost } from './gate.ts';
 import { onOriginals, decryptEdit, preserveRecoveryFlags } from './mutations.ts';
-import { normalize, envelope, deletion, type MediaRef } from './normalize.ts';
+import { normalize, envelope, deletion, user, type MediaRef } from './normalize.ts';
 import { openState, authentication, messages, replyWindowMs } from './state.ts';
 
 export type Options = {
@@ -140,7 +140,7 @@ export function run(
     }
     function receive(frame: WAMessage, origin: 'history' | 'live') {
       if (closed || frame.key?.remoteJid !== groupId) return;
-      const incoming = normalize(groupId, auth.creds.me, frame, origin);
+      const incoming = normalize(groupId, auth.creds.me, frame, origin, queue.sent);
       if (!incoming) return;
       checkFreshness(incoming.event);
       if (queue.accept(incoming)) outbox.wake();
@@ -212,8 +212,9 @@ export function run(
           throw new Error('Invalid WhatsApp reply');
         return whenReady(async () => {
           const target = queue.consume(handle, now());
+          let sent: WAMessage | undefined;
           try {
-            await socket.sendMessage(
+            sent = await socket.sendMessage(
               groupId,
               { text, linkPreview: null },
               {
@@ -227,6 +228,17 @@ export function run(
             // The remote side may already have accepted this send.
             throw new AmbiguousSend('WhatsApp reply outcome unknown');
           }
+          const sender = user(auth.creds.me?.id);
+          if (!sent?.key.id || !sender) return;
+          // emitOwnEvents is off, so the reply never comes back as an upsert.
+          const recorded = queue.recordSent({
+            id: sent.key.id,
+            sender,
+            text,
+            quotedId: target.id,
+            timestamp: now(),
+          });
+          if (recorded) outbox.wake();
         });
       },
       async close(): Promise<void> {

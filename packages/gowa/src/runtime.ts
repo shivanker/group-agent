@@ -9,7 +9,7 @@ import {
 } from '../../../src/shared/adapter.ts';
 import type { ChatEvent } from '../../../src/shared/event.ts';
 import { listenLocal, readBytes, RpcError, type Endpoint } from '../../../src/shared/rpc.ts';
-import { forward, messages, openState, replyWindowMs } from '../../../src/transport/queue.ts';
+import { forward, messages, openState, replyWindowMs, user } from '../../../src/transport/queue.ts';
 import { gowaClient, readMedia } from './client.ts';
 import { normalize, type MediaRef } from './normalize.ts';
 
@@ -62,11 +62,23 @@ export async function startGowa(options: Options) {
       async reply(handle, text) {
         await ready(handle);
         const target = queue.consume(handle);
+        let id: string;
         try {
-          await client.send(target.id, text);
+          id = await client.send(target.id, text);
         } catch {
           throw new AmbiguousSend();
         }
+        const sender = user(options.self);
+        if (!sender) return;
+        // GOWA is not expected to report its own send. If it does, this is a duplicate.
+        const recorded = queue.recordSent({
+          id,
+          sender,
+          text,
+          quotedId: target.id,
+          timestamp: Date.now(),
+        });
+        if (recorded) outbox?.wake();
       },
       async media(handle) {
         if (mode !== 'live') throw new InvalidCapability();
@@ -100,7 +112,7 @@ export async function startGowa(options: Options) {
         } catch {
           throw new RpcError(400);
         }
-        const incoming = normalize(body, options);
+        const incoming = normalize(body, options, queue.sent);
         if (incoming) {
           restrict(incoming.event);
           // Acknowledge only after the revision and pending delivery commit together.

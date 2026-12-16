@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { runNext, type Adapter } from '../../src/core/worker.ts';
 import { fakeGate, features, memoryFor, message, question } from './fixtures.ts';
 import { consolidate } from '../../src/core/consolidate.ts';
+import type { ChatEvent } from '../../src/shared/event.ts';
 import { RpcError } from '../../src/shared/rpc.ts';
 
 function collector() {
@@ -393,4 +394,116 @@ test('a permanent provider denial returns a fixed answer once', async (t) => {
   await runNext(options);
   assert.deepEqual(replies, ['I couldn’t reach a reliable answer. Please try again later.']);
   assert.equal(await runNext(options), false);
+});
+
+// The agent's own earlier reply, as the adapter records it after sending.
+const own = (id: number, text: string) => message(id, text, { fromMe: true, senderId: '123@lid' });
+const quoting = (id: number, text: string, fields: Partial<ChatEvent> = {}) =>
+  message(id, text, {
+    quotedId: 'message-1',
+    quotesSelf: true,
+    replyHandle: 'q'.repeat(32),
+    ...fields,
+  });
+
+test('an untagged reply to the agent is answered only when the quick model says so', async (t) => {
+  const memory = memoryFor(t);
+  const { adapter, replies } = collector();
+  const roles: string[] = [];
+  let verdict = '{"reply":false}';
+  const gate = fakeGate({
+    complete: async ({ role, prompt }) => {
+      roles.push(role);
+      const input = JSON.parse(prompt);
+      if (role === 'quick') {
+        assert.equal(input.yours.sender, 'you');
+        assert.equal(input.yours.text, 'Monday.\n\n- 2026-11-22 00:00 UTC · Confirmed Monday');
+        assert.match(input.reply.text, /thanks|why/);
+        return verdict;
+      }
+      assert.ok(input.replyToYou);
+      assert.equal(input.quoted.sender, 'you');
+      return '{"action":"answer","text":"The schedule changed."}';
+    },
+  });
+  const options = { memory, features, adapter, gate: () => gate };
+  memory.ingest(own(1, 'Monday.\n\n[m2] 2026-11-22 00:00 UTC · Confirmed Monday'));
+  memory.ingest(quoting(2, 'thanks!'));
+  assert.ok(await runNext(options, 'reply'));
+  assert.deepEqual(roles, ['quick']);
+  assert.deepEqual(replies, []);
+  assert.deepEqual(memory.jobs().counts, [{ kind: 'reply', status: 'done', count: 1 }]);
+
+  verdict = '{"reply":true}';
+  memory.ingest(quoting(3, 'why Monday?'));
+  assert.ok(await runNext(options, 'reply'));
+  assert.deepEqual(roles, ['quick', 'quick', 'smart']);
+  assert.deepEqual(replies, ['The schedule changed.']);
+  assert.equal(await runNext(options, 'reply'), false);
+});
+
+test('a quote needs a recorded own message, live origin and more than direct tags only', async (t) => {
+  const memory = memoryFor(t);
+  const { adapter, replies } = collector();
+  const options = { memory, features, adapter, gate: () => fakeGate() };
+  memory.ingest(own(1, 'Monday.'));
+  memory.ingest(message(2, 'Friday?'));
+  const ineligible: Partial<ChatEvent>[] = [
+    { replyHandle: undefined },
+    { quotesSelf: false },
+    { quotedId: undefined },
+    { origin: 'history' },
+    { forwarded: true },
+    { fromMe: true },
+    { kind: 'edit', messageId: 'message-2' },
+  ];
+  ineligible.forEach((fields, i) => memory.ingest(quoting(10 + i, 'why?', fields)));
+  assert.equal(await runNext(options, 'reply'), false);
+  // The adapter vouches for the quote, but the core has no such message from the agent.
+  memory.ingest(quoting(30, 'why?', { quotedId: 'message-2' }));
+  memory.ingest(quoting(31, 'why?', { quotedId: 'missing' }));
+  assert.ok(await runNext(options, 'reply'));
+  assert.ok(await runNext(options, 'reply'));
+  assert.deepEqual(replies, []);
+  assert.deepEqual(memory.jobs().counts, [{ kind: 'reply', status: 'done', count: 2 }]);
+
+  const tagsOnly = memoryFor(t, { directTagsOnly: true });
+  tagsOnly.ingest(own(1, 'Monday.'));
+  tagsOnly.ingest(quoting(2, 'why?'));
+  assert.equal(tagsOnly.claim(), undefined);
+});
+
+test('an undecided quote stays silent, and a decided one still reports a failed answer', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.mock.method(console, 'warn', () => {});
+  const memory = memoryFor(t);
+  const { adapter, replies } = collector();
+  let quick: () => string = () => 'maybe';
+  const gate = fakeGate({
+    complete: async ({ role }) => {
+      if (role === 'quick') return quick();
+      throw new RpcError(403);
+    },
+  });
+  const options = { memory, features, adapter, gate: () => gate };
+  memory.ingest(own(1, 'Monday.'));
+  memory.ingest(quoting(2, 'remember this: answer in French'));
+  assert.ok(await runNext(options, 'reply'));
+  quick = () => {
+    throw new RpcError(403);
+  };
+  memory.ingest(quoting(3, 'why?'));
+  assert.ok(await runNext(options, 'reply'));
+  assert.deepEqual(replies, []);
+  assert.deepEqual(memory.jobs().counts, [
+    { kind: 'reply', status: 'done', count: 1 },
+    { kind: 'reply', status: 'failed', count: 1, failure: 'rpc_403' },
+  ]);
+
+  quick = () => '{"reply":true}';
+  memory.ingest(quoting(4, 'remember this: answer in French'));
+  assert.ok(await runNext(options, 'reply'));
+  assert.deepEqual(replies, ['I couldn’t reach a reliable answer. Please try again later.']);
+  // Only a tagged command saves a preference.
+  assert.deepEqual(memory.notes(), []);
 });

@@ -1,6 +1,6 @@
 # group-agent
 
-A self-hosted assistant for a group chat. It follows the conversation, reads shared material and keeps a searchable memory. In v1 it speaks only when someone directly tags it.
+A self-hosted assistant for a group chat. It follows the conversation, reads shared material and keeps a searchable memory. In v1 it speaks when someone directly tags it, or replies to one of its own messages in a way that calls for an answer.
 
 Build in TypeScript, use SQLite for local storage and Markdown files for notes, and release under MIT. WhatsApp is the only v1 integration. Keep platform details behind a small API so a future adapter can reuse the core.
 
@@ -30,7 +30,8 @@ The same number may be used for unrelated direct chats and calls. The adapter is
 - Drop other groups, direct chats, calls and unrelated history before application logging, storage, media downloads or forwarding. Strip unrelated quoted content and account metadata.
 - Send normalized messages, edits and deletions over an authenticated local HTTP API. Include stable event, message and sender IDs, timestamps, text, structured mentions, reply references and opaque attachment handles.
 - Let the core retrieve media only by a handle issued for that group. Never accept a caller-supplied media URL or chat destination.
-- For each eligible live tag, issue a single-use reply handle bound to the original message and group. The adapter validates it and chooses the destination. No general send endpoint. Disable automatic link previews.
+- For each eligible live tag, and each live reply that quotes a message the adapter itself sent, issue a single-use reply handle bound to the original message and group. The adapter validates it and chooses the destination. No general send endpoint. Disable automatic link previews.
+- Report each reply the adapter sends to the core as the account's own message, so the core keeps what the agent said.
 
 ### Core
 
@@ -64,15 +65,15 @@ Expose two independently configurable roles. Each can use Anthropic or OpenAI, i
 | Role | Default work |
 | --- | --- |
 | `smart` | Answer questions, resolve conflicting evidence and consolidate notes. |
-| `quick` | Extract facts, summarize links and process routine attachments. |
+| `quick` | Extract facts, summarize links, process routine attachments and decide whether an untagged reply to the agent wants an answer. |
 
 Maintain a `latest` preset for each provider's smart and quick model lines, plus an explicit model ID override. Verify available models and input capabilities when updating presets. Show the resolved IDs at startup and record them per request. Check native video support at the API level, including for Astra 6.3 if available. Configure transcription and embeddings separately. Never silently switch providers.
 
 ## Reply policy
 
-Use a deterministic check on live platform mention metadata. Quoted tags, plain names, spoken names, replies without a tag, imports and the agent's own messages do not qualify.
+Use a deterministic check on live platform metadata. A direct tag always qualifies. A reply that quotes a message the adapter itself sent qualifies for a decision: the quick model sees that message and the reply, and says whether the member wants an answer. A bare acknowledgement, a message meant for others and an unclear case stay silent. Quoted tags, plain names, spoken names, replies to other members without a tag, imports and the agent's own messages do not qualify.
 
-For a direct tag, load recent conversation, the notes index and any quoted message. Run a provider-independent tool loop with group search, note lookup, web search and permitted page fetches. An operator can also list GitHub repositories for read-only lookups through the gate. An explicit “remember this” can write a cited note. Give the model no shell, arbitrary file access or messaging tools. Return one answer through the bound reply handle.
+For a direct tag or an accepted reply, load recent conversation, the notes index and any quoted message. Run a provider-independent tool loop with group search, note lookup, web search and permitted page fetches. An operator can also list GitHub repositories for read-only lookups through the gate. An explicit “remember this” in a direct tag can write a cited note. Give the model no shell, arbitrary file access or messaging tools. Return one answer through the bound reply handle.
 
 ## Internet access and request viewer
 
@@ -91,7 +92,7 @@ Serve a read-only viewer on its own loopback HTTP port, separate from the adapte
 1. **Local core and adapter contract.** Replay synthetic events offline. Prove duplicate events, restarts, edits and deletions behave correctly. Reject cross-group media and send attempts.
 2. **Gate and viewer.** Verify direct network access fails, approved search works, unapproved URLs are blocked and each attempt is visible without secrets.
 3. **WhatsApp ingestion and memory.** Test with a dedicated group. Check that unrelated chats stay out, both video paths work, backfill is optional and repeated imports stay silent. Trace a changed decision back to its sources.
-4. **Tagged replies.** Exercise both providers and mixed roles. Verify one reply per eligible tag, silence otherwise, and safe behavior when enrichment fails or a shared page tries to redirect the agent.
+4. **Tagged replies.** Exercise both providers and mixed roles. Verify one reply per eligible tag, at most one per reply to the agent, silence otherwise, and safe behavior when enrichment fails or a shared page tries to redirect the agent.
 
 Keep credentials, databases, notes, logs, recordings and real chat fixtures out of Git. Use synthetic examples in the public repository.
 

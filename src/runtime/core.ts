@@ -61,6 +61,10 @@ run(async () => {
     await workers;
     memory.close();
   });
-  console.info('Group memory ready. Only live direct tags can receive replies.');
+  console.info(
+    directTagsOnly
+      ? 'Group memory ready. Only live direct tags can receive replies.'
+      : 'Group memory ready. Live direct tags receive replies, and so can a reply to the agent.',
+  );
   await workers;
 });

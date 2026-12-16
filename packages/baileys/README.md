@@ -92,9 +92,12 @@ instance per deployment.
   the adapter removes the payload and keeps handle hashes and revision state.
   This guarantee begins at the local SQLite commit. It cannot recover a frame
   WhatsApp or Baileys failed to deliver.
-- Only an incoming live message with explicit self-mention metadata and no
-  forwarding marker gets a reply handle. Both device-qualified phone JIDs and
-  linked IDs (LIDs) are recognized. `reply(handle, text)` uses only the stored
+- Only an incoming live message with no forwarding marker gets a reply handle,
+  and only when it carries explicit self-mention metadata or quotes a reply this
+  adapter sent. Both device-qualified phone JIDs and linked IDs (LIDs) are
+  recognized. The adapter keeps the ID of each reply it sends and queues that
+  reply for the core as the account's own message, because Baileys does not
+  echo it. The core decides whether a quoting message gets an answer. `reply(handle, text)` uses only the stored
   group and message key, with an empty quote body and link previews disabled.
   On reconnect the adapter waits for pending notifications before using reply
   or media handles. It also checks for buffered events and encrypted edits.

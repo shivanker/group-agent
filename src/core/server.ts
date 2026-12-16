@@ -121,6 +121,7 @@ export function coreServer(
               e.attachments.some((a, i) => a.handle !== e.messageId + '-' + i) ||
               e.mentions.length ||
               e.mentionsSelf ||
+              e.quotesSelf ||
               !/^wa-import-[0-9a-f]{32}$/.test(e.messageId) ||
               e.eventId !== e.messageId + '-message',
           )

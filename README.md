@@ -1,8 +1,8 @@
 # Group Agent
 
-A self-hosted assistant for one WhatsApp group. It keeps a searchable record of the conversation, reads shared material and answers **only when directly tagged**.
+A self-hosted assistant for one WhatsApp group. It keeps a searchable record of the conversation, reads shared material and answers **when directly tagged**. It can also answer a reply to one of its own messages, after a quick model judges that the reply is meant for it.
 
-For example, a voice note proposes Friday. A revised schedule later confirms Monday. When someone tags the agent to ask when the release is, it can cite the confirmation and distinguish it from the earlier proposal. A plain name, a quoted tag or an imported message stays silent.
+For example, a voice note proposes Friday. A revised schedule later confirms Monday. When someone tags the agent to ask when the release is, it can cite the confirmation and distinguish it from the earlier proposal. A plain name, a quoted tag, a reply to another member or an imported message stays silent, and so does a plain “thanks” in reply to the agent.
 
 **Use a consenting test group and a dedicated account for the first live run.** Both [Baileys](packages/baileys/README.md) and [GOWA](packages/gowa/README.md) are unofficial integrations unaffiliated with WhatsApp or Meta. Linking a device grants account-wide access and can put the account at risk. Live operation sends selected group content to external providers, even when nobody tags the agent.
 
@@ -27,7 +27,7 @@ npm run demo:stop       # stops the demo and preserves its private data
 
 Use [the operator guide](docs/operations.md) and read the [privacy and security boundaries](SECURITY.md) before connecting a group. The executable `./agent` works from a fresh checkout without installing npm dependencies.
 
-The commands below use the default `WHATSAPP_TRANSPORT=baileys`. To use an existing GOWA v9.12.3 instance, follow the [host adapter guide](packages/gowa/README.md) for `WHATSAPP_TRANSPORT=gowa`. The default `GOWA_MODE=intake` queues events locally without delivering them to the core. `GOWA_MODE=live` delivers intake events as history and allows replies to new direct tags.
+The commands below use the default `WHATSAPP_TRANSPORT=baileys`. To use an existing GOWA v9.12.3 instance, follow the [host adapter guide](packages/gowa/README.md) for `WHATSAPP_TRANSPORT=gowa`. The default `GOWA_MODE=intake` queues events locally without delivering them to the core. `GOWA_MODE=live` delivers intake events as history and allows replies to new direct tags and to new replies to the agent.
 
 ```sh
 ./agent --help
@@ -45,15 +45,15 @@ A single always-on Linux machine runs the linked-device connection, local worker
 
 ## How it works
 
-| Component                           | Responsibility                                                                                                                    | Network access                                       |
-| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| [Baileys adapter](packages/baileys) | Filters the configured group, persists a delivery queue, resolves attachment handles and spends one reply handle per eligible tag | Two WhatsApp TLS destinations through the gate       |
-| [GOWA host adapter](packages/gowa)  | Filters signed webhooks to one group and sends replies via GOWA REST                                                              | Loopback to GOWA, which connects outside the gate    |
-| [Core](src/core)                    | Stores revisions and jobs transactionally, enriches files, searches and composes answers                                          | Authenticated local operations over Unix sockets     |
-| [Gate](src/gate)                    | Holds provider keys, enforces URL and DNS policy, checks outgoing links and records redacted attempts                             | Outbound internet access in the live Compose project |
-| [Viewer](src/viewer)                | Read-only timeline, filters, request details and traces                                                                           | Loopback publication, optional private HTTPS proxy   |
+| Component                           | Responsibility                                                                                                                                          | Network access                                       |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| [Baileys adapter](packages/baileys) | Filters the configured group, persists a delivery queue, resolves attachment handles and spends one reply handle per eligible tag or reply to the agent | Two WhatsApp TLS destinations through the gate       |
+| [GOWA host adapter](packages/gowa)  | Filters signed webhooks to one group and sends replies via GOWA REST                                                                                    | Loopback to GOWA, which connects outside the gate    |
+| [Core](src/core)                    | Stores revisions and jobs transactionally, enriches files, searches and composes answers                                                                | Authenticated local operations over Unix sockets     |
+| [Gate](src/gate)                    | Holds provider keys, enforces URL and DNS policy, checks outgoing links and records redacted attempts                                                   | Outbound internet access in the live Compose project |
+| [Viewer](src/viewer)                | Read-only timeline, filters, request details and traces                                                                                                 | Loopback publication, optional private HTTPS proxy   |
 
-A second worker handles replies while enrichment runs. The core waits up to 90 seconds from a tag for its own or quoted evidence, then reports pending or failed processing. Edits and deletes remove stale evidence from active retrieval and invalidate affected claims. **The source database retains revisions.**
+A second worker handles replies while enrichment runs. Each adapter reports the replies it sends, so the agent's own answers are part of the record and a later question can build on them. When a member replies to one without a tag, the quick model decides whether to answer and the smart model writes the answer. The core waits up to 90 seconds from a tag for its own or quoted evidence, then reports pending or failed processing. Edits and deletes remove stale evidence from active retrieval and invalidate affected claims. **The source database retains revisions.**
 
 Memory combines SQLite FTS5 with optional exact cosine search and nearby messages. Every 20 accepted originals, a consolidation job can write cited notes on people, projects, decisions and open items. Markdown files under `data/<mode>/core/notes/` are generated from SQLite. A directly tagged message that starts with `remember this: …` or `from now on …` saves a standing preference, which is also how members shape the agent's persona and tone. Optional [GitHub lookups](docs/operations.md#github-lookups) let an answer read issues, pull requests, commits, CI runs and code in listed repositories. Documents, web pages and model output cannot change permissions.
 

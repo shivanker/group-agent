@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Adapter } from '../shared/adapter.ts';
+import { isDirectTag } from '../shared/event.ts';
 import type { Gateway } from '../shared/gateway.ts';
 import { RpcError } from '../shared/rpc.ts';
-import { answer, readInIsolation, type Features } from './answer.ts';
+import { answer, readInIsolation, wantsReply, type Features } from './answer.ts';
 import { consolidate } from './consolidate.ts';
 import { visibleText } from './evidence.ts';
 import { enrichAttachment, MediaError } from './media/index.ts';
@@ -76,11 +77,17 @@ async function work(options: WorkerOptions, job: Job, trace: string) {
     case 'reply': {
       await adapter.prepareReply?.(job.event.replyHandle!);
       if (!memory.current(job)) return;
+      // A tag always gets an answer. For an untagged reply to the agent's own message, the
+      // quick model first decides whether one is wanted.
+      let wanted = isDirectTag(job.event);
       let text: string;
       try {
+        wanted ||= await wantsReply(memory, job, gate);
+        if (!wanted) return;
         text = await answer(memory, job, gate, features);
       } catch (error) {
-        if (retryable(error) && job.attempts < maxAttempts) throw error;
+        // Nobody asked by name, so a decision that cannot be made stays silent.
+        if (!wanted || (retryable(error) && job.attempts < maxAttempts)) throw error;
         text = 'I couldn’t reach a reliable answer. Please try again later.';
       }
       // Never send an answer prepared against a stale revision. The adapter

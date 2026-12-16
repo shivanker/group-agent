@@ -70,7 +70,8 @@ export function gowaClient(options: {
         return false;
       }
     },
-    async send(messageId: string, text: string): Promise<void> {
+    /** Returns the ID of the message that GOWA sent. */
+    async send(messageId: string, text: string): Promise<string> {
       // GOWA parses @digits even inside URLs and even with an empty mentions list.
       if (!messageId || /@\d/.test(text)) throw new Error('Unsafe GOWA reply');
       const result = await call(
@@ -78,6 +79,7 @@ export function gowaClient(options: {
       );
       if (typeof result.message_id !== 'string' || !result.message_id)
         throw new Error('Missing GOWA message ID');
+      return result.message_id;
     },
   };
 }

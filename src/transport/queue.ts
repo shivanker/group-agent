@@ -88,6 +88,7 @@ export function openState(
       CREATE TABLE IF NOT EXISTS outbox (
         seq INTEGER PRIMARY KEY, event TEXT UNIQUE NOT NULL, payload TEXT NOT NULL
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS sent (id TEXT PRIMARY KEY) STRICT;
     `);
     db.prepare('INSERT OR IGNORE INTO account(singleton,group_id) VALUES(1,?)').run(groupId);
     if (db.prepare('SELECT group_id FROM account').get()?.group_id !== groupId)
@@ -123,7 +124,7 @@ export function messages<Media>(db: DatabaseSync, groupId: string) {
     return { sender: String(rows[0]?.sender ?? lid ?? primary), pn, lid, merge: rows[1]?.sender };
   }
 
-  return {
+  const queue = {
     alternate(jid: string) {
       const row = find(jid);
       const other = jid.endsWith('@lid') ? row?.pn : row?.lid;
@@ -241,7 +242,45 @@ export function messages<Media>(db: DatabaseSync, groupId: string) {
       if (!row) throw new InvalidCapability('Invalid media handle');
       return JSON.parse(String(row.reference));
     },
+    // Neither transport echoes back what this adapter sends. Queue a sent reply as an ordinary
+    // message from the account, so the core keeps its text and a later quote of it is recognized.
+    recordSent(reply: {
+      id: string;
+      sender: string;
+      text: string;
+      quotedId: string;
+      timestamp: number;
+    }) {
+      const { id: messageId, sender, text, quotedId, timestamp } = reply;
+      const event = eventSchema.safeParse({
+        // The same ID a normalized frame for this message would get, so an echo is a duplicate.
+        eventId: createHash('sha256')
+          .update(JSON.stringify([groupId, messageId, 'message']))
+          .digest('hex'),
+        groupId,
+        messageId,
+        senderId: sender,
+        timestamp,
+        kind: 'message',
+        origin: 'live',
+        fromMe: true,
+        forwarded: false,
+        text,
+        mentions: [],
+        mentionsSelf: false,
+        quotedId,
+        attachments: [],
+      });
+      if (!event.success) return false;
+      db.prepare('INSERT OR IGNORE INTO sent(id) VALUES(?)').run(messageId);
+      return queue.accept({ event: event.data, participant: sender });
+    },
+    /** Whether this adapter sent the message itself, as a reply. */
+    sent(messageId: string) {
+      return !!db.prepare('SELECT 1 FROM sent WHERE id=?').get(messageId);
+    },
   };
+  return queue;
 }
 
 // Only normalized events are retried. A core ack can get lost, so the event

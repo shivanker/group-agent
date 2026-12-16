@@ -76,7 +76,9 @@ export class Evidence {
     const { event } = item;
     const ref = this.#reference(item);
     const terms = new Set(query.toLowerCase().match(words)?.slice(0, 32));
-    const body = this.question(event.text);
+    let body = this.question(event.text);
+    // An earlier answer ends with its own source lines. Their refs mean nothing in this request.
+    if (event.fromMe) body = body.replace(/^\[m\d+\] /gm, '- ');
     const items = (terms.size ? item.derived : item.derived.slice(0, 5))
       .map((part) => {
         const text = visibleText(part.text);
@@ -87,7 +89,12 @@ export class Evidence {
     return {
       ref,
       time: new Date(event.timestamp).toISOString(),
-      sender: item.name ? clip(visibleText(item.name), 80) : member(event.senderId),
+      // The agent's own account. Its earlier replies are stored like any other message.
+      sender: event.fromMe
+        ? 'you'
+        : item.name
+          ? clip(visibleText(item.name), 80)
+          : member(event.senderId),
       kind: event.kind,
       origin: event.origin,
       forwarded: event.forwarded,

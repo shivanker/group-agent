@@ -10,7 +10,7 @@ import {
 import {
   eventSchema,
   id,
-  isDirectTag,
+  isAddressed,
   type ChatEvent,
   type Attachment,
 } from '../../../src/shared/event.ts';
@@ -112,6 +112,8 @@ export function normalize(
   me: Contact | undefined,
   frame: WAMessage,
   origin: 'live' | 'history',
+  /** Whether the adapter itself sent the message with this ID. */
+  sent: (messageId: string) => boolean = () => false,
 ): Incoming | undefined {
   const key = frame.key;
   if (!me || !inScope(groupId, frame)) return;
@@ -191,11 +193,12 @@ export function normalize(
     mentions,
     mentionsSelf: mentions.some((jid) => self.has(jid)),
     ...(quotedId ? { quotedId } : {}),
+    ...(kind === 'message' && quotedId && sent(quotedId) ? { quotesSelf: true } : {}),
     attachments: body?.media ? [{ kind: body.media.kind, mime: body.mime, handle: handle() }] : [],
   });
   if (!parsed.success) return;
   const event = parsed.data;
-  if (isDirectTag(event) && key.fromMe === false) event.replyHandle = handle();
+  if (isAddressed(event) && key.fromMe === false) event.replyHandle = handle();
   return {
     event,
     media: body?.media,
