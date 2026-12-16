@@ -288,3 +288,22 @@ test('a repeated bare filename or address is removed without losing the rest of 
   assert.doesNotMatch(reply, /README\.md|person@example/);
   assert.match(reply, /Schedule \[link\]/);
 });
+
+test('an answer that cites more sources than fit keeps the first ones', async (t) => {
+  const memory = memoryFor(t);
+  for (let i = 1; i <= 12; i++) memory.ingest(message(i, 'Status update number ' + i));
+  memory.ingest(question(13, '@123456789 what changed?'));
+  let turns = 0;
+  const gate = fakeGate({
+    complete: async (req) => {
+      turns++;
+      const refs = JSON.parse(req.prompt).recent.map((item: { ref: string }) => item.ref);
+      assert.equal(refs.length, 12);
+      return JSON.stringify({ action: 'answer', text: 'Twelve updates.', sources: refs });
+    },
+  });
+  const reply = await answer(memory, memory.claim()!, gate, features);
+  assert.match(reply, /^Twelve updates\./);
+  assert.match(reply, /Status update number 1\b/);
+  assert.equal(turns, 1);
+});
