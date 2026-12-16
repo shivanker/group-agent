@@ -38,6 +38,17 @@ jobs:
           chmod -R go-rwx src packages/whatsapp/src
           chmod go-rwx package.json package-lock.json packages/whatsapp/package.json
           npm run verify:compose
+      - name: Check the operator CLI and restore a synthetic deployment
+        run: |
+          ./agent --demo doctor
+          ./agent --demo jobs
+          ./agent --demo retry-failed
+          ./agent --demo stop
+          ./agent --demo backup "$RUNNER_TEMP/group-agent-copy"
+          ./agent --demo restore "$RUNNER_TEMP/group-agent-copy" --commit
+          ./agent --demo start
+          ./agent --demo doctor
+          ./agent --demo jobs
       - name: Stop the demo
         if: always()
         run: npm run demo:stop

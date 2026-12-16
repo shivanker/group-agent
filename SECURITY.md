@@ -16,6 +16,8 @@ The [local HTTP layer](src/shared/rpc.ts) uses separate socket directories, per-
 | Core → gate                 | Request a configured completion, embedding, transcription, approved page or structured search |
 | Import tool → core and gate | Preview or commit historical messages and register imported URLs with a separate secret       |
 
+The [host CLI](scripts/agent.ts) uses a separate operator credential to read aggregate job counts and requeue failed background work. Only the core mounts this credential. The CLI binds requests to the configured group. Neither the adapter, import tools nor the viewer have this access. Replies cannot be manually requeued.
+
 The [model loop](src/core/answer.ts) can search group memory, look up notes, request a web search, read a permitted page or return an answer. It has five turns. It has no shell, file access, arbitrary HTTP tool, write tool or destination picker. Notes are untrusted evidence. Only a literal direct command writes an instruction. The adapter decides the destination and consumes the handle durably before sending. It disables automatic link previews.
 
 ## What the gate enforces
@@ -39,6 +41,8 @@ The [model loop](src/core/answer.ts) can search group memory, look up notes, req
 ## Operational limits
 
 The host operator, Docker administrators, the gate and the adapter are trusted. The gate constrains application traffic but is not protected against an administrator or a compromised gate. Malicious material can still produce an inaccurate or inappropriate model answer. Review results before relying on them. No inference budget or billing cap is enforced here. Use provider-side limits.
+
+Backups and previous state retained during restore contain linked-device secrets, provider keys and conversation data. Protect `private/` and all off-host copies. Only restore a trusted snapshot. The checksum manifest is unauthenticated.
 
 If credentials may have leaked, stop live services, unlink the device in WhatsApp, revoke affected provider credentials and account for any backups. Replacing the member-label secret changes future participant labels. Restoring an earlier adapter database can restore already spent handles. Do not blindly replay old state.
 

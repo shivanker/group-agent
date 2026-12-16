@@ -25,7 +25,19 @@ npm run demo:stop       # stops the demo and preserves its private data
 
 ## Run it for a real group
 
-Follow the [operator guide](docs/operations.md) for setup, pairing, model selection, backfill, verification and shutdown. Read the [privacy and security boundaries](SECURITY.md) first. Demo and live have separate directories, secrets, networks and ports.
+Use [the operator guide](docs/operations.md) and read the [privacy and security boundaries](SECURITY.md) before connecting a group. The executable `./agent` works from a fresh checkout without installing npm dependencies.
+
+```sh
+./agent --help
+./agent setup                 # creates private files, leaves services stopped
+# Set the group and provider settings as described in the guide.
+./agent doctor
+./agent start --core-only     # gate, core and viewer
+./agent pair                  # private terminal, stop after credentials are saved
+./agent start                 # include the linked WhatsApp adapter
+```
+
+For daily use, try `./agent status`, `./agent logs core -f`, `./agent jobs` and `./agent viewer`. The CLI defaults to **live**. Add `--demo` to operate the separate offline project, for example `./agent --demo status`. Imports, failed-job retries and restores preview by default.
 
 A single always-on Linux machine runs the linked-device connection, local workers and SQLite databases. There is no hosting subscription required by the software. **Live model, embedding and transcription calls can cost money.** Select providers and limits deliberately, particularly before importing history.
 
