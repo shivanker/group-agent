@@ -4,6 +4,7 @@ import { coreServer } from '../core/server.ts';
 import { runWorkers } from '../core/worker.ts';
 import { remoteGate } from '../shared/gateway.ts';
 import { parseRepos } from '../shared/github.ts';
+import { validZone } from '../shared/schedule.ts';
 import { operatorToken } from '../shared/operator.ts';
 import { nativeVideoLimit, resolvePresets } from '../shared/presets.ts';
 import { listenLocal } from '../shared/rpc.ts';
@@ -13,12 +14,16 @@ import { demo, endpoint, flag, group, onShutdown, readSecret, run } from './comm
 run(async () => {
   const config = resolvePresets(process.env);
   const directTagsOnly = flag('DIRECT_TAGS_ONLY');
+  const timezone = process.env.TIMEZONE || 'UTC';
+  if (!validZone(timezone)) throw new Error('Invalid time zone');
   const features = {
     embeddings: !directTagsOnly && config.embedding !== null,
     transcription: config.transcription !== null,
     pages: !directTagsOnly && flag('READ_PAGES'),
     webSearch: !directTagsOnly && flag('WEB_SEARCH'),
     github: demo ? [] : parseRepos(process.env.GITHUB_REPOS),
+    // A planned run reads the group again when nobody tagged, which direct tags only rules out.
+    schedules: !directTagsOnly && flag('SCHEDULES') ? { timezone } : undefined,
     nativeVideoMaxBytes: nativeVideoLimit(config),
   };
   const gate = endpoint('gate-core'),
@@ -32,6 +37,7 @@ run(async () => {
     embeddingModel: demo ? 'offline' : (config.embedding ?? undefined),
     fetchImportedLinks: flag('FETCH_IMPORTED_LINKS'),
     pages: features.pages,
+    schedules: !!features.schedules,
   });
   const spool = importSpool('/state/import-media');
   const server = coreServer(
@@ -65,6 +71,7 @@ run(async () => {
     directTagsOnly
       ? 'Group memory ready. Only live direct tags can receive replies.'
       : 'Group memory ready. Live direct tags receive replies, and so can a reply to the agent.',
+    features.schedules ? 'Members can plan later messages, with times in ' + timezone + '.' : '',
   );
   await workers;
 });

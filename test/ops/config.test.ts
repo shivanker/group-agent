@@ -159,6 +159,8 @@ test('readiness reports invalid settings and unsafe storage without values', { s
   env({
     READ_PAGES: 'yes',
     DIRECT_TAGS_ONLY: 'yes',
+    SCHEDULES: 'on',
+    TIMEZONE: 'Mars/Phobos',
     SMART_PROVIDER: 'gemini',
     QUICK_MODEL: '../model',
     AUDIT_DAYS: '0',
@@ -174,6 +176,8 @@ test('readiness reports invalid settings and unsafe storage without values', { s
   for (const pattern of [
     /READ_PAGES/,
     /DIRECT_TAGS_ONLY/,
+    /SCHEDULES/,
+    /TIMEZONE/,
     /SMART_PROVIDER/,
     /QUICK_MODEL/,
     /AUDIT_DAYS/,
@@ -185,10 +189,10 @@ test('readiness reports invalid settings and unsafe storage without values', { s
     /Missing secrets\/demo\/anthropic/,
   ])
     assert.equal(issues.filter((issue) => pattern.test(issue)).length, 1, String(pattern));
-  assert.equal(issues.length, 11);
+  assert.equal(issues.length, 13);
   assert.doesNotMatch(
     issues.join(),
-    new RegExp(`${secret}|yes|gemini|\\.\\./model|${tmpdir()}`, 'i'),
+    new RegExp(`${secret}|yes|gemini|Mars|\\.\\./model|${tmpdir()}`, 'i'),
   );
 
   rmSync('secrets', { recursive: true });

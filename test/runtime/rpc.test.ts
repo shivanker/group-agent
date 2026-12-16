@@ -10,7 +10,12 @@ import { gateServers } from '../../src/gate/server.ts';
 import { Audit, newTrace } from '../../src/gate/audit.ts';
 import { Sources } from '../../src/gate/sources.ts';
 import { callLocal, listenLocal } from '../../src/shared/rpc.ts';
-import { AdapterUnavailable, AmbiguousSend, InvalidCapability } from '../../src/shared/adapter.ts';
+import {
+  AdapterUnavailable,
+  AmbiguousSend,
+  InvalidCapability,
+  Throttled,
+} from '../../src/shared/adapter.ts';
 import { fakeGate, memoryFor, message, question } from '../core/fixtures.ts';
 
 async function setup(
@@ -192,4 +197,33 @@ test('the adapter distinguishes unavailable service, spent capabilities and unce
   await assert.rejects(client.reply('s'.repeat(32), 'Monday', newTrace()), { status: 503 });
   await assert.rejects(client.reply(handle, 'Monday', newTrace()), { status: 409 });
   await assert.rejects(client.media(handle), { status: 410 });
+});
+
+test('a planned message has no route unless the transport offers one, and its links are checked like a reply', async (t) => {
+  const plain = await setup(t);
+  await assert.rejects(adapterClient(plain.adapter).post!('Standup', newTrace()), { status: 403 });
+
+  const posted: unknown[] = [];
+  let connected = true;
+  const { adapter } = await setup(t, false, {
+    connected: () => connected,
+    post: async (text, _trace, quotedId) => {
+      if (text === 'again') throw new InvalidCapability();
+      if (text === 'flood') throw new Throttled();
+      posted.push([text, quotedId]);
+    },
+  });
+  const client = adapterClient(adapter);
+  await client.post!('Standup in ten minutes', newTrace(), 'message-1');
+  await client.post!('Read https://evil.example/unposted', newTrace());
+  assert.deepEqual(posted, [
+    ['Standup in ten minutes', 'message-1'],
+    ['I couldn’t verify a link in my answer, so I’ve withheld it.', undefined],
+  ]);
+  await assert.rejects(client.post!('again', newTrace()), { status: 410 });
+  await assert.rejects(client.post!('flood', newTrace()), { status: 429 });
+  await assert.rejects(client.post!(' ', newTrace()), { status: 400 });
+  connected = false;
+  await assert.rejects(client.post!('Standup', newTrace()), { status: 503 });
+  assert.equal(posted.length, 2);
 });

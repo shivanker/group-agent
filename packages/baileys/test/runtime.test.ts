@@ -893,3 +893,36 @@ test("a sent reply is recorded as the account's own message and only a live quot
   assert.deepEqual(sent, ['id1', 'live']);
   await t.waitFor(() => assert.equal(events[8]?.quotedId, 'live'));
 });
+
+test('a planned message goes out only when enabled, once per trace, and is recorded like a reply', async (t) => {
+  const { events, start, options } = setup(t);
+  const sent: unknown[] = [];
+  const send: WASocket['sendMessage'] = async (...args) => {
+    sent.push([args[1], args[2]?.quoted?.key ?? null]);
+    return { key: { remoteJid: groupId, fromMe: true, id: 'sent' + sent.length } };
+  };
+  const off = start(send);
+  assert.equal(off.api.post, undefined);
+  await off.api.close();
+
+  options.schedules = true;
+  const { ev, api } = start(send);
+  ev.emit('messages.upsert', { type: 'notify', messages: [frame] });
+  await t.waitFor(() => assert.equal(events.length, 1));
+  const trace = 'a'.repeat(32);
+  await api.post!('Standup in ten minutes', trace, 'id1');
+  await assert.rejects(api.post!('Standup in ten minutes', trace, 'id1'), InvalidCapability);
+  await api.post!('No request left to quote', 'b'.repeat(32), 'gone');
+  await assert.rejects(api.post!(' ', 'c'.repeat(32)));
+  assert.deepEqual(sent, [
+    [{ text: 'Standup in ten minutes', linkPreview: null }, key],
+    [{ text: 'No request left to quote', linkPreview: null }, null],
+  ]);
+  // The core stores the agent's own message, and a reply to it is addressed to the agent.
+  await t.waitFor(() => assert.equal(events.length, 3));
+  assert.partialDeepStrictEqual(events.slice(1), [
+    { messageId: 'sent1', fromMe: true, text: 'Standup in ten minutes', quotedId: 'id1' },
+    { messageId: 'sent2', fromMe: true, text: 'No request left to quote' },
+  ]);
+  assert.equal(events[2]!.quotedId, undefined);
+});

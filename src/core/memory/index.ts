@@ -11,18 +11,29 @@ import { postedUrls } from '../../shared/links.ts';
 import { projectNotes, saveNotes, type Note } from './notes.ts';
 import { jobSummary, retryFailed, type RetryRequest } from './operator.ts';
 import { MemoryReader, type Passage } from './reader.ts';
+import {
+  queueDue,
+  readSchedule,
+  readSchedules,
+  saveSchedules,
+  type Schedule,
+  type ScheduleChanges,
+} from './schedules.ts';
 import { indexPassage, unitVector } from './search.ts';
 import { contextRetryMs, maxAttempts, openStore, transaction, type Options } from './store.ts';
 
 export type { Passage } from './reader.ts';
 export type { Note };
+export type { NewSchedule, Schedule, ScheduleChanges } from './schedules.ts';
 
 export type Job = {
   id: number;
-  kind: 'attachment' | 'links' | 'embed' | 'reply' | 'consolidate';
+  kind: 'attachment' | 'links' | 'embed' | 'reply' | 'consolidate' | 'scheduled';
+  /** For a scheduled run, the message that asked for it. */
   event: ChatEvent;
   attachment?: Attachment;
   url?: string;
+  schedule?: Schedule;
   attempts: number;
   generation: number;
 };
@@ -59,7 +70,7 @@ export class Memory extends MemoryReader {
       .prepare(
         `INSERT OR IGNORE INTO observed(job,revision)
       SELECT id,? FROM jobs WHERE id=? AND status='running' AND attempts=? AND generation=?
-      AND kind IN ('reply','consolidate')`,
+      AND kind IN ('reply','consolidate','scheduled')`,
       )
       .run(event.eventId, job.id, job.attempts, job.generation);
   }
@@ -160,6 +171,10 @@ export class Memory extends MemoryReader {
         db.prepare(
           `UPDATE jobs SET status='cancelled' WHERE source=? AND status IN ('queued','running')`,
         ).run(old.id!);
+        // The agent wrote the task from the old text, so it goes with it, like a note.
+        db.prepare(
+          "UPDATE schedules SET status='cancelled',next=NULL WHERE source=? AND status='active'",
+        ).run(old.id!);
         this.#invalidateReaders(String(old.event_id));
       }
       db.prepare('UPDATE events SET head=1 WHERE id=?').run(source);
@@ -232,6 +247,16 @@ export class Memory extends MemoryReader {
     return jobSummary(this.#db, this.#options);
   }
 
+  /** What is planned and not yet over, soonest first. */
+  schedules(): Schedule[] {
+    return readSchedules(this.#db);
+  }
+
+  /** Queues a run for every schedule that is due. Returns how many were. */
+  due(now = Date.now()): number {
+    return transaction(this.#db, () => queueDue(this.#db, now));
+  }
+
   retryFailed(request: RetryRequest) {
     return retryFailed(this.#db, this.#options, request);
   }
@@ -244,7 +269,7 @@ export class Memory extends MemoryReader {
       const now = Date.now();
       const row = db
         .prepare(
-          `SELECT j.id,j.kind,j.attachment,j.url,j.attempts,j.generation,e.payload
+          `SELECT j.id,j.kind,j.attachment,j.url,j.schedule,j.attempts,j.generation,e.payload
         FROM jobs j JOIN active e ON j.source=e.id
         WHERE j.status='queued' AND j.ready<=?
           AND (?='all' OR (?='reply')=(j.kind='reply'))
@@ -269,6 +294,7 @@ export class Memory extends MemoryReader {
         attempts: Number(row.attempts) + 1,
         generation: Number(row.generation),
         ...(typeof row.url === 'string' ? { url: row.url } : {}),
+        ...(row.schedule === null ? {} : { schedule: readSchedule(db, Number(row.schedule)) }),
         ...(row.attachment === null
           ? {}
           : { attachment: event.attachments[Number(row.attachment)] }),
@@ -286,9 +312,14 @@ export class Memory extends MemoryReader {
       .get(job.id, job.attempts, job.generation, job.event.eventId, job.kind);
   }
 
-  finish(job: Job): void {
-    if (this.current(job))
-      this.#db.prepare("UPDATE jobs SET status='done',reason=NULL WHERE id=?").run(job.id);
+  // Schedules change only together with the job that asked for it, after its message was sent.
+  finish(job: Job, changes: ScheduleChanges = {}): void {
+    const db = this.#db;
+    transaction(db, () => {
+      if (!this.current(job)) return;
+      db.prepare("UPDATE jobs SET status='done',reason=NULL WHERE id=?").run(job.id);
+      saveSchedules(db, job, changes);
+    });
   }
 
   fail(job: Job, reason: string, retry: boolean): void {

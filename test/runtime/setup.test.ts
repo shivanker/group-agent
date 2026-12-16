@@ -60,6 +60,7 @@ test('demo and live setup isolate identities, state and service credentials', { 
     assert.equal(env.GROUP_ID, '');
     assert.equal(env.FETCH_IMPORTED_LINKS, 'false');
     assert.equal(env.WEB_SEARCH, 'false');
+    assert.deepEqual([env.SCHEDULES, env.TIMEZONE], ['false', 'UTC']);
     for (const dir of ['core', 'audit', 'gate', 'adapter', 'ipc/gate-core', 'ipc/gate-adapter']) {
       assert.equal(statSync(path('data/' + mode + '/' + dir)).mode & 0o777, 0o700);
     }

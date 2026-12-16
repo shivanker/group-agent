@@ -18,6 +18,8 @@ type Options = Parameters<typeof gowaClient>[0] & {
   webhookPort: number;
   secret: string;
   mode: 'intake' | 'live';
+  /** Also post messages that members planned for later. Off by default. */
+  schedules?: boolean;
   dataDir: string;
   mediaDir: string;
   core: Endpoint;
@@ -49,6 +51,20 @@ export async function startGowa(options: Options) {
     queue.checkReply(handle, Date.now());
     if (!(await client.ready()) || stopping) throw new AdapterUnavailable();
   }
+  // The caller has already spent what authorizes this send.
+  async function send(text: string, quotedId?: string) {
+    let id: string;
+    try {
+      id = await client.send(quotedId, text);
+    } catch {
+      throw new AmbiguousSend();
+    }
+    const sender = user(options.self);
+    if (!sender) return;
+    // GOWA is not expected to report its own send. If it does, this is a duplicate.
+    const recorded = queue.recordSent({ id, sender, text, quotedId, timestamp: Date.now() });
+    if (recorded) outbox?.wake();
+  }
   const rpc = adapterServer(
     {
       connected: () => !!outbox && !stopping,
@@ -61,25 +77,16 @@ export async function startGowa(options: Options) {
       prepareReply: ready,
       async reply(handle, text) {
         await ready(handle);
-        const target = queue.consume(handle);
-        let id: string;
-        try {
-          id = await client.send(target.id, text);
-        } catch {
-          throw new AmbiguousSend();
-        }
-        const sender = user(options.self);
-        if (!sender) return;
-        // GOWA is not expected to report its own send. If it does, this is a duplicate.
-        const recorded = queue.recordSent({
-          id,
-          sender,
-          text,
-          quotedId: target.id,
-          timestamp: Date.now(),
-        });
-        if (recorded) outbox?.wake();
+        await send(text, queue.consume(handle).id);
       },
+      ...(options.schedules && {
+        async post(text: string, trace: string, quotedId?: string) {
+          if (mode !== 'live') throw new InvalidCapability();
+          if (!outbox || stopping || !(await client.ready()) || stopping)
+            throw new AdapterUnavailable();
+          await send(text, queue.claimPost(trace, quotedId)?.id);
+        },
+      }),
       async media(handle) {
         if (mode !== 'live') throw new InvalidCapability();
         if (!outbox || stopping) throw new AdapterUnavailable();

@@ -68,6 +68,8 @@ services:
     environment:
       <<: *settings
       DIRECT_TAGS_ONLY: '${DIRECT_TAGS_ONLY:-false}'
+      SCHEDULES: '${SCHEDULES:-false}'
+      TIMEZONE: ${TIMEZONE:-UTC}
     secrets: [gate-core, core, adapter, import, members, operator]
     volumes:
       - ./data/${MODE:-demo}/core:/state
@@ -110,7 +112,9 @@ services:
     build: { context: ., target: baileys }
     restart: unless-stopped
     network_mode: none
-    environment: *identity
+    environment:
+      <<: *identity
+      SCHEDULES: '${SCHEDULES:-false}'
     secrets: [gate-adapter, core, adapter]
     volumes:
       - ./data/${MODE:-demo}/adapter:/state

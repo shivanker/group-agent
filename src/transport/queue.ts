@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { InvalidCapability } from '../shared/adapter.ts';
+import { InvalidCapability, Throttled } from '../shared/adapter.ts';
 import { eventSchema, type ChatEvent } from '../shared/event.ts';
 
 export type Incoming<Media> = {
@@ -89,6 +89,7 @@ export function openState(
         seq INTEGER PRIMARY KEY, event TEXT UNIQUE NOT NULL, payload TEXT NOT NULL
       ) STRICT;
       CREATE TABLE IF NOT EXISTS sent (id TEXT PRIMARY KEY) STRICT;
+      CREATE TABLE IF NOT EXISTS posts (trace TEXT PRIMARY KEY, timestamp INTEGER NOT NULL) STRICT;
     `);
     db.prepare('INSERT OR IGNORE INTO account(singleton,group_id) VALUES(1,?)').run(groupId);
     if (db.prepare('SELECT group_id FROM account').get()?.group_id !== groupId)
@@ -103,6 +104,7 @@ export function openState(
 const digest = (handle: string) => createHash('sha256').update(handle).digest('hex');
 
 export const replyWindowMs = 10 * 60_000;
+export const postsPerHour = 30;
 
 export function messages<Media>(db: DatabaseSync, groupId: string) {
   if (!db.prepare('SELECT 1 FROM account WHERE group_id=?').get(groupId))
@@ -242,13 +244,14 @@ export function messages<Media>(db: DatabaseSync, groupId: string) {
       if (!row) throw new InvalidCapability('Invalid media handle');
       return JSON.parse(String(row.reference));
     },
-    // Neither transport echoes back what this adapter sends. Queue a sent reply as an ordinary
-    // message from the account, so the core keeps its text and a later quote of it is recognized.
+    // Neither transport echoes back what this adapter sends. Queue a sent reply or planned
+    // message as an ordinary message from the account, so the core keeps its text and a later
+    // quote of it is recognized.
     recordSent(reply: {
       id: string;
       sender: string;
       text: string;
-      quotedId: string;
+      quotedId?: string;
       timestamp: number;
     }) {
       const { id: messageId, sender, text, quotedId, timestamp } = reply;
@@ -275,9 +278,32 @@ export function messages<Media>(db: DatabaseSync, groupId: string) {
       db.prepare('INSERT OR IGNORE INTO sent(id) VALUES(?)').run(messageId);
       return queue.accept({ event: event.data, participant: sender });
     },
-    /** Whether this adapter sent the message itself, as a reply. */
+    /** Whether this adapter sent the message itself. */
     sent(messageId: string) {
       return !!db.prepare('SELECT 1 FROM sent WHERE id=?').get(messageId);
+    },
+    // A planned message answers no tag, so no reply handle bounds it. Commit its trace before
+    // any send so that it is accepted once, and limit how many the group gets in an hour.
+    // Returns the message to quote, if this group still has it.
+    claimPost(trace: string, quotedId?: string, now = Date.now()) {
+      return transaction(db, () => {
+        db.prepare('DELETE FROM posts WHERE timestamp<?').run(now - 30 * 24 * 3600_000);
+        if (
+          !db.prepare('INSERT OR IGNORE INTO posts(trace,timestamp) VALUES(?,?)').run(trace, now)
+            .changes
+        )
+          throw new InvalidCapability('Planned message already sent');
+        const recent = db
+          .prepare('SELECT count(*) AS n FROM posts WHERE timestamp>?')
+          .get(now - 3600_000);
+        if (Number(recent?.n) > postsPerHour) throw new Throttled('Too many planned messages');
+        const row = db
+          .prepare("SELECT id,participant FROM current WHERE id=? AND kind!='delete'")
+          .get(quotedId ?? null);
+        return row?.participant
+          ? { id: String(row.id), participant: String(row.participant) }
+          : undefined;
+      });
     },
   };
   return queue;

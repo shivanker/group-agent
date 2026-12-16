@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { proto, type WAMessageKey } from 'baileys';
+import { InvalidCapability, Throttled } from '../../../src/shared/adapter.ts';
+import { postsPerHour } from '../../../src/transport/queue.ts';
 import { authentication, messages, openState } from '../src/state.ts';
 import { deletion, normalize } from '../src/normalize.ts';
 
@@ -359,4 +361,31 @@ test('an issued reply expires even if the worker was offline', (t) => {
     () => queue.consume(tagged.event.replyHandle!, tagged.event.timestamp + 601_000),
     /consumed/,
   );
+});
+
+test('a planned message is accepted once per trace, capped by the hour and quotes only a message this group still has', (t) => {
+  const dir = temp(t);
+  let db = openState(dir, group);
+  t.after(() => db.close());
+  let queue = messages(db, group);
+  const request = normalize(group, me, frame, 'live')!;
+  queue.accept(request);
+  const now = request.event.timestamp;
+  const trace = (n: number) => n.toString(16).padStart(32, '0');
+  assert.deepEqual(queue.claimPost(trace(0), 'msg', now), { id: 'msg', participant: '33@lid' });
+  assert.equal(queue.claimPost(trace(1), 'unknown', now), undefined);
+  assert.equal(queue.claimPost(trace(2), undefined, now), undefined);
+  assert.throws(() => queue.claimPost(trace(0), 'msg', now), InvalidCapability);
+  // A deleted request is no longer quoted. A spent trace stays spent across a restart.
+  queue.accept(normalize(group, me, deletion({ ...key, fromMe: false }), 'live')!);
+  assert.equal(queue.claimPost(trace(3), 'msg', now), undefined);
+  db.close();
+  db = openState(dir, group);
+  queue = messages(db, group);
+  assert.throws(() => queue.claimPost(trace(3), undefined, now), InvalidCapability);
+
+  for (let n = 4; n < postsPerHour; n++) queue.claimPost(trace(n), undefined, now);
+  assert.throws(() => queue.claimPost(trace(100), undefined, now + 3_599_000), Throttled);
+  // A refused message spends nothing, so it can go out once the hour has passed.
+  assert.equal(queue.claimPost(trace(100), undefined, now + 3_600_000), undefined);
 });

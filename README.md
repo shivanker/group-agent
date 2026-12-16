@@ -1,6 +1,6 @@
 # Group Agent
 
-A self-hosted assistant for one WhatsApp group. It keeps a searchable record of the conversation, reads shared material and answers **when directly tagged**. It can also answer a reply to one of its own messages, after a quick model judges that the reply is meant for it.
+A self-hosted assistant for one WhatsApp group. It keeps a searchable record of the conversation, reads shared material and answers **when directly tagged**. It can also answer a reply to one of its own messages, after a quick model judges that the reply is meant for it. If the operator enables it, members can ask for a reminder, a later follow-up or a repeating check, and the agent posts at the time they asked for.
 
 For example, a voice note proposes Friday. A revised schedule later confirms Monday. When someone tags the agent to ask when the release is, it can cite the confirmation and distinguish it from the earlier proposal. A plain name, a quoted tag, a reply to another member or an imported message stays silent, and so does a plain “thanks” in reply to the agent.
 
@@ -45,15 +45,17 @@ A single always-on Linux machine runs the linked-device connection, local worker
 
 ## How it works
 
-| Component                           | Responsibility                                                                                                                                          | Network access                                       |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| [Baileys adapter](packages/baileys) | Filters the configured group, persists a delivery queue, resolves attachment handles and spends one reply handle per eligible tag or reply to the agent | Two WhatsApp TLS destinations through the gate       |
-| [GOWA host adapter](packages/gowa)  | Filters signed webhooks to one group and sends replies via GOWA REST                                                                                    | Loopback to GOWA, which connects outside the gate    |
-| [Core](src/core)                    | Stores revisions and jobs transactionally, enriches files, searches and composes answers                                                                | Authenticated local operations over Unix sockets     |
-| [Gate](src/gate)                    | Holds provider keys, enforces URL and DNS policy, checks outgoing links and records redacted attempts                                                   | Outbound internet access in the live Compose project |
-| [Viewer](src/viewer)                | Read-only timeline, filters, request details and traces                                                                                                 | Loopback publication, optional private HTTPS proxy   |
+| Component                           | Responsibility                                                                                                                                                                                 | Network access                                       |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| [Baileys adapter](packages/baileys) | Filters the configured group, persists a delivery queue, resolves attachment handles and spends one reply handle per eligible tag or reply to the agent. Posts scheduled messages when enabled | Two WhatsApp TLS destinations through the gate       |
+| [GOWA host adapter](packages/gowa)  | Filters signed webhooks to one group and sends replies and enabled scheduled messages via GOWA REST                                                                                            | Loopback to GOWA, which connects outside the gate    |
+| [Core](src/core)                    | Stores revisions and jobs transactionally, enriches files, searches and composes answers                                                                                                       | Authenticated local operations over Unix sockets     |
+| [Gate](src/gate)                    | Holds provider keys, enforces URL and DNS policy, checks outgoing links and records redacted attempts                                                                                          | Outbound internet access in the live Compose project |
+| [Viewer](src/viewer)                | Read-only timeline, filters, request details and traces                                                                                                                                        | Loopback publication, optional private HTTPS proxy   |
 
 A second worker handles replies while enrichment runs. Each adapter reports the replies it sends, so the agent's own answers are part of the record and a later question can build on them. When a member replies to one without a tag, the quick model decides whether to answer and the smart model writes the answer. The core waits up to 90 seconds from a tag for its own or quoted evidence, then reports pending or failed processing. Edits and deletes remove stale evidence from active retrieval and invalidate affected claims. **The source database retains revisions.**
+
+With [scheduled tasks](docs/operations.md#scheduled-tasks) enabled, the model that answers a tag or an accepted reply can plan a later message: once at a date and time, after a delay, or repeating by a cron expression. The reply states the time. When a task is due, the model runs with the same lookups and the chat as it is then. It posts the result, stays silent if the task is to speak only when something has happened, or ends the task. Members list and cancel tasks by asking. Editing or deleting the message that asked for a task withdraws it.
 
 Memory combines SQLite FTS5 with optional exact cosine search and nearby messages. Every 20 accepted originals, a consolidation job can write cited notes on people, projects, decisions and open items. Markdown files under `data/<mode>/core/notes/` are generated from SQLite. The model that answers a tag or an accepted reply also decides what to keep: it can save up to three notes with its answer, such as a fact a member tells it or a preference for its persona and tone. No keyword is needed. Each of these notes cites the message it answered and is removed when that message is edited or deleted. Optional [GitHub lookups](docs/operations.md#github-lookups) let an answer read issues, pull requests, commits, CI runs and code in listed repositories. Documents, web pages and model output cannot change permissions.
 
@@ -66,6 +68,6 @@ npm ci --ignore-scripts
 npm run check
 ```
 
-The media tests need FFmpeg and ffprobe with the `fd` protocol and an MP3 encoder. See [contributing](CONTRIBUTING.md) for the test layout and review checklist. [PLAN.md](PLAN.md) records the scope. Proactive sending remains out of scope for v1.
+The media tests need FFmpeg and ffprobe with the `fd` protocol and an MP3 encoder. See [contributing](CONTRIBUTING.md) for the test layout and review checklist. [PLAN.md](PLAN.md) records the scope. Apart from tasks that a member scheduled, proactive sending remains out of scope for v1.
 
 [MIT license](LICENSE)

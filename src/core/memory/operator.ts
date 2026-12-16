@@ -38,7 +38,7 @@ export function jobSummary(db: DatabaseSync, options: Options) {
       `SELECT j.kind,j.status,count(*) AS count,count(*) FILTER (WHERE ${eligible}) AS retryable,
        CASE WHEN j.status='failed' AND j.reason IN (${terminal},'unsupported','timeout','tool_missing',
          'tool_failed','processing_failed','Interrupted','Context changed','rpc_400','rpc_403',
-         'rpc_409','rpc_415','rpc_500','rpc_502','rpc_503') THEN j.reason END AS failure
+         'rpc_409','rpc_415','rpc_429','rpc_500','rpc_502','rpc_503') THEN j.reason END AS failure
        ${current} GROUP BY j.kind,j.status,failure ORDER BY j.kind,j.status,failure`,
     )
     .all(filters(options));

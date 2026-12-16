@@ -4,7 +4,14 @@ import type { Adapter } from '../shared/adapter.ts';
 import { isDirectTag } from '../shared/event.ts';
 import type { Gateway } from '../shared/gateway.ts';
 import { RpcError } from '../shared/rpc.ts';
-import { answer, readInIsolation, wantsReply, type Features } from './answer.ts';
+import {
+  answer,
+  readInIsolation,
+  unfinished,
+  wantsReply,
+  type Features,
+  type Reply,
+} from './answer.ts';
 import { consolidate } from './consolidate.ts';
 import { visibleText } from './evidence.ts';
 import { enrichAttachment, MediaError } from './media/index.ts';
@@ -25,11 +32,16 @@ export type WorkerOptions = {
   /** Media uploaded with a chat export. Live media comes from the adapter. */
   spool?: Spool;
 };
+// A scheduled run has its own trace, apart from the request and from every other run.
 export function traceFor(job: Job) {
-  return createHash('sha256').update(job.event.eventId).digest('hex').slice(0, 32);
+  const run = job.kind === 'scheduled' ? '/run/' + job.id : '';
+  return createHash('sha256')
+    .update(job.event.eventId + run)
+    .digest('hex')
+    .slice(0, 32);
 }
 
-async function work(options: WorkerOptions, job: Job, trace: string) {
+async function work(options: WorkerOptions, job: Job, trace: string): Promise<Reply | void> {
   const { memory, features, adapter, spool } = options;
   const gate = options.gate(trace);
   switch (job.kind) {
@@ -80,19 +92,37 @@ async function work(options: WorkerOptions, job: Job, trace: string) {
       // A tag always gets an answer. For an untagged reply to the agent's own message, the
       // quick model first decides whether one is wanted.
       let wanted = isDirectTag(job.event);
-      let text: string;
+      let reply: Reply;
       try {
         wanted ||= await wantsReply(memory, job, gate);
         if (!wanted) return;
-        text = await answer(memory, job, gate, features);
+        reply = await answer(memory, job, gate, features);
       } catch (error) {
         // Nobody asked by name, so a decision that cannot be made stays silent.
         if (!wanted || (retryable(error) && job.attempts < maxAttempts)) throw error;
-        text = 'I couldn’t reach a reliable answer. Please try again later.';
+        reply = { text: 'I couldn’t reach a reliable answer. Please try again later.' };
       }
       // Never send an answer prepared against a stale revision. The adapter
       // also rechecks and durably spends the handle before submitting to chat.
-      if (memory.current(job)) await adapter.reply(job.event.replyHandle!, text, trace);
+      if (!memory.current(job)) return;
+      await adapter.reply(job.event.replyHandle!, reply.text, trace);
+      return reply;
+    }
+    case 'scheduled': {
+      const run = job.schedule;
+      // Switched off since this run was queued. It counts as done and posts nothing.
+      if (!run || !features.schedules || !adapter.post) return;
+      let reply: Reply;
+      try {
+        reply = await answer(memory, job, gate, features);
+      } catch (error) {
+        if (retryable(error) && job.attempts < maxAttempts) throw error;
+        reply = unfinished(run);
+      }
+      if (!memory.current(job)) return;
+      // The adapter accepts a trace once, so a retry after an unknown outcome cannot post again.
+      if (reply.text) await adapter.post(reply.text, trace, job.event.messageId);
+      return reply;
     }
   }
 }
@@ -106,8 +136,7 @@ export async function runNext(
   if (!job) return false;
   const trace = traceFor(job);
   try {
-    await work(options, job, trace);
-    memory.finish(job);
+    memory.finish(job, (await work(options, job, trace)) ?? undefined);
   } catch (error) {
     if (!memory.current(job)) return true;
     const reason =
@@ -130,5 +159,20 @@ export async function runWorkers(options: WorkerOptions, signal: AbortSignal) {
       if (!(await runNext(options, lane))) await delay(500);
     }
   }
-  await Promise.all([run('reply'), run('background')]);
+  // Planned tasks become background jobs when their minute comes.
+  async function clock() {
+    while (!signal.aborted) {
+      try {
+        options.memory.due();
+      } catch {
+        console.warn('Could not queue planned tasks');
+      }
+      await delay(5000, undefined, { signal }).catch(() => {});
+    }
+  }
+  await Promise.all([
+    run('reply'),
+    run('background'),
+    ...(options.features.schedules ? [clock()] : []),
+  ]);
 }

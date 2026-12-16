@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { answer } from '../../src/core/answer.ts';
+import { answer as respond } from '../../src/core/answer.ts';
 import { fakeGate, memoryFor, message, question, features } from './fixtures.ts';
+
+// The reply text alone. test/core/schedule.test.ts covers what a reply plans.
+const answer = async (...args: Parameters<typeof respond>) => (await respond(...args)).text;
 
 test('a tagged question sees recent, quoted and retrieved evidence without credentials or handles', async (t) => {
   const memory = memoryFor(t);

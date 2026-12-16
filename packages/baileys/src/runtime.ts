@@ -23,6 +23,8 @@ export type Options = {
   gateToken: string;
   deliver: (event: ChatEvent) => Promise<void>;
   pairing: boolean;
+  /** Also post messages that members planned for later. Off by default. */
+  schedules?: boolean;
 };
 type Socket = Pick<
   WASocket,
@@ -183,6 +185,38 @@ export function run(
       throw new AdapterUnavailable('WhatsApp is synchronizing');
     }
 
+    // Sends to the group, quoting a member's message when one is given. The caller has
+    // already spent what authorizes it.
+    async function send(text: string, target?: { id: string; participant: string }) {
+      let sent: WAMessage | undefined;
+      try {
+        sent = await socket.sendMessage(
+          groupId,
+          { text, linkPreview: null },
+          {
+            quoted: target && {
+              key: { remoteJid: groupId, fromMe: false, ...target },
+              message: { conversation: '' },
+            },
+          },
+        );
+      } catch {
+        // The remote side may already have accepted this send.
+        throw new AmbiguousSend('WhatsApp reply outcome unknown');
+      }
+      const sender = user(auth.creds.me?.id);
+      if (!sent?.key.id || !sender) return;
+      // emitOwnEvents is off, so the message never comes back as an upsert.
+      const recorded = queue.recordSent({
+        id: sent.key.id,
+        sender,
+        text,
+        quotedId: target?.id,
+        timestamp: now(),
+      });
+      if (recorded) outbox.wake();
+    }
+
     // Managed sockets reconnect on transient failures and after a successful
     // pairing. A terminal disconnect requires operator intervention.
     void socket.connect().catch(() => {
@@ -210,37 +244,15 @@ export function run(
       async reply(handle: string, text: string): Promise<void> {
         if (typeof text !== 'string' || !text.trim() || text.length > 65536)
           throw new Error('Invalid WhatsApp reply');
-        return whenReady(async () => {
-          const target = queue.consume(handle, now());
-          let sent: WAMessage | undefined;
-          try {
-            sent = await socket.sendMessage(
-              groupId,
-              { text, linkPreview: null },
-              {
-                quoted: {
-                  key: { remoteJid: groupId, fromMe: false, ...target },
-                  message: { conversation: '' },
-                },
-              },
-            );
-          } catch {
-            // The remote side may already have accepted this send.
-            throw new AmbiguousSend('WhatsApp reply outcome unknown');
-          }
-          const sender = user(auth.creds.me?.id);
-          if (!sent?.key.id || !sender) return;
-          // emitOwnEvents is off, so the reply never comes back as an upsert.
-          const recorded = queue.recordSent({
-            id: sent.key.id,
-            sender,
-            text,
-            quotedId: target.id,
-            timestamp: now(),
-          });
-          if (recorded) outbox.wake();
-        });
+        return whenReady(() => send(text, queue.consume(handle, now())));
       },
+      ...(options.schedules && {
+        async post(text: string, trace: string, quotedId?: string): Promise<void> {
+          if (typeof text !== 'string' || !text.trim() || text.length > 65536)
+            throw new Error('Invalid WhatsApp message');
+          return whenReady(() => send(text, queue.claimPost(trace, quotedId, now())));
+        },
+      }),
       async close(): Promise<void> {
         if (stopping) return;
         stopping = true;

@@ -90,8 +90,8 @@ async function setup(t: TestContext) {
   }
   cleanup.defer(stop);
 
-  async function start(mode: 'intake' | 'live') {
-    runtime = await startGowa({ ...options, mode });
+  async function start(mode: 'intake' | 'live', schedules = false) {
+    runtime = await startGowa({ ...options, mode, schedules });
     const url = `http://127.0.0.1:${runtime.port}/gowa/webhook`;
     return async (fields: Record<string, unknown> = {}, event = 'message', key = secret) => {
       const payload = {
@@ -278,4 +278,34 @@ test('a sent reply is recorded once and only a live quote of it authorizes anoth
   await assert.rejects(client.reply(quote.replyHandle!, 'again', trace), { status: 410 });
   assert.deepEqual(sent[1], { phone: groupId, message: 'because', reply_message_id: 'QUOTE' });
   assert.deepEqual(events, []);
+});
+
+test('a planned message needs the setting and live mode, is checked, sent once and recorded', async (t) => {
+  const { start, stop, next, client, checks, sent } = await setup(t);
+  const other = 'c'.repeat(32);
+  // Without the setting the route does not exist.
+  await start('live');
+  await assert.rejects(client.post!('Standup', trace), { status: 403 });
+  await stop();
+  await start('intake', true);
+  await assert.rejects(client.post!('Standup', trace), { status: 503 });
+  await stop();
+
+  const post = await start('live', true);
+  assert.ok((await post()).ok);
+  assert.equal((await next()).messageId, 'ONE');
+  await client.post!('Standup for @123', trace, 'ONE');
+  await assert.rejects(client.post!('Standup for @123', trace, 'ONE'), { status: 410 });
+  await client.post!('Nothing to quote', other, 'GONE');
+  assert.deepEqual(checks, [
+    { text: 'Standup for ＠123', trace },
+    { text: 'Standup for ＠123', trace },
+    { text: 'Nothing to quote', trace: other },
+  ]);
+  assert.deepEqual(sent, [
+    { phone: groupId, message: 'Standup for ＠123', reply_message_id: 'ONE' },
+    { phone: groupId, message: 'Nothing to quote' },
+  ]);
+  const own = await next();
+  assert.partialDeepStrictEqual(own, { fromMe: true, text: 'Standup for ＠123', quotedId: 'ONE' });
 });

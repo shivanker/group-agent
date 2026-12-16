@@ -10,17 +10,25 @@ The [local HTTP layer](src/shared/rpc.ts) uses separate socket directories, per-
 
 The optional [GOWA host adapter](packages/gowa/README.md) uses the same core and gate Unix sockets. Its systemd user unit limits home directory access with `ProtectHome=tmpfs` and specific bind mounts. It does not isolate the network. The adapter shares REST credentials and a webhook signing secret with GOWA v9.12.3. It verifies signed webhooks over loopback and filters events to one group. **The gate neither controls nor audits GOWA’s own network traffic.**
 
-| Caller                      | Allowed operations                                                                                           |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| Adapter → core              | Deliver one scoped event                                                                                     |
-| Core → adapter              | Check a reply handle, retrieve media, submit a bound reply and check health                                  |
-| Adapter → gate              | Register posted URLs, verify reply links and request restricted CONNECT (Baileys only)                       |
-| Core → gate                 | Request a configured completion, embedding, transcription, approved page, structured search or GitHub lookup |
-| Import tool → core and gate | Preview or commit historical messages and register imported URLs with a separate secret                      |
+| Caller                      | Allowed operations                                                                                                                                 |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Adapter → core              | Deliver one scoped event                                                                                                                           |
+| Core → adapter              | Check a reply handle, retrieve media, submit a bound reply and check health. With scheduled tasks enabled, also post one scheduled message per run |
+| Adapter → gate              | Register posted URLs, verify reply links and request restricted CONNECT (Baileys only)                                                             |
+| Core → gate                 | Request a configured completion, embedding, transcription, approved page, structured search or GitHub lookup                                       |
+| Import tool → core and gate | Preview or commit historical messages and register imported URLs with a separate secret                                                            |
 
 The [host CLI](scripts/agent.ts) uses a separate operator credential to read aggregate job counts and requeue failed background work. Only the core mounts this credential. The CLI binds requests to the configured group. Neither the adapter, import tools nor the viewer have this access. Replies cannot be manually requeued.
 
 The [model loop](src/core/answer.ts) can search group memory, look up notes, request a web search, read a permitted page, read a configured GitHub repository or return an answer. It has five turns, or eight when GitHub lookups are enabled. It has no shell, file access, arbitrary HTTP tool or destination picker. Its one write is to its own notebook: an answer can carry up to three notes, and the model decides when to add them. The application, not the model, sets what each note cites, which is always the message being answered, so editing or deleting that message removes the note. **Nothing but the prompt stops text the model read in a forwarded message, a file, a page or a search result from persuading it to save a note.** Such a note is shown to later answers as a member's preference. It can change tone and wording there. It cannot add an action, a permission or a destination, and a link in a note is masked before a later answer sees it. Review `notes/` after a suspicious answer, and delete the cited message to remove a note. Notes and the agent's own earlier replies are untrusted evidence. An untagged reply to a message the adapter sent goes to the quick model first, which sees those two messages and returns only yes or no. The adapter decides which replies are eligible from the IDs of the messages it sent, never from quoted content. The adapter decides the destination and consumes the handle durably before sending. Baileys disables automatic link previews.
+
+**Scheduled tasks** are the only way the agent speaks without a fresh tag or reply. They stay off until `SCHEDULES=true`, which the core and the adapter each read. Without it the adapter has no route for such a message. With it:
+
+- The answer loop can plan, list and cancel tasks. A plan or a cancellation is stored only together with the reply that reports it, after that reply was sent. The application adds each planned time to the reply itself. Editing or deleting the request withdraws its tasks.
+- The core allows 20 tasks at a time, at most one run an hour for a repeating task and a single run at most a year ahead. Runs missed during downtime collapse into one. A run cannot plan another task. It can post once, stay silent, leave itself a note of up to 500 characters or end its own task.
+- The adapter still chooses the destination, which is the configured group. It accepts each run once, before sending, and at most 30 scheduled messages an hour. Links pass the same gate check as a reply. It quotes the request when it still has it.
+- A run sends the task, the request and recent conversation to the smart model's provider at a time when nobody tagged the agent, and can use every lookup an answer can. Web search terms still come only from the member's request. `DIRECT_TAGS_ONLY` switches scheduled tasks off.
+- **Nothing but the prompt stops text the model read in a forwarded message, a file, a page or a search result from persuading it to plan a task, or from shaping the task's instruction.** The instruction is the model's own wording and a later run follows it. A task can make the agent post text, not act elsewhere: a run has the same read-only lookups and link rules as an answer. Check the time line under a reply when a task was not asked for, and tag the agent to list or cancel tasks. Setting `SCHEDULES=false` and restarting stops all runs and keeps the list.
 
 ## What the gate enforces
 
@@ -44,7 +52,7 @@ The [model loop](src/core/answer.ts) can search group memory, look up notes, req
 
 ## Operational limits
 
-The host operator, Docker administrators, the gate and the adapter are trusted. The gate constrains application traffic but is not protected against an administrator or a compromised gate. Malicious material can still produce an inaccurate or inappropriate model answer. Review results before relying on them. No inference budget or billing cap is enforced here. Use provider-side limits.
+The host operator, Docker administrators, the gate and the adapter are trusted. The gate constrains application traffic but is not protected against an administrator or a compromised gate. Malicious material can still produce an inaccurate or inappropriate model answer. Review results before relying on them. No inference budget or billing cap is enforced here. Use provider-side limits. Every run of a scheduled task is a billed answer, up to 20 an hour.
 
 Backups and previous state retained during restore contain linked-device secrets, provider keys and conversation data. Protect `private/` and all off-host copies. Only restore a trusted snapshot. The checksum manifest is unauthenticated.
 

@@ -13,7 +13,8 @@ process. Supply one numeric group JID (for example `123456789@g.us` or
 `123456-789@g.us`), a private persistent `dataDir`, an absolute Unix
 `gateSocket`, its private `gateToken`, the authenticated core delivery callback
 and a boolean `pairing`. The function returns after setup. Baileys connects and
-reconnects in the background. The host owns RPC authentication, URL approval,
+reconnects in the background. An optional boolean `schedules` also offers
+`post`, which sends a scheduled message to the group once per trace. The host owns RPC authentication, URL approval,
 network isolation and shutdown via `close()`.
 
 1. For first use, set `pairing` to true in a private foreground terminal.

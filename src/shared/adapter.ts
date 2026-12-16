@@ -4,8 +4,15 @@ export type Adapter = {
   media(handle: string): Promise<Buffer>;
   prepareReply?(handle: string): Promise<void>;
   reply(handle: string, text: string, trace: string): Promise<void>;
+  /**
+   * Posts a message that answers no tag, for a task a member planned. The transport accepts
+   * each trace once, limits how many an hour, and quotes the given message if it still has it.
+   * Absent unless the operator enabled planned tasks for the adapter.
+   */
+  post?(text: string, trace: string, quotedId?: string): Promise<void>;
 };
 
 export class InvalidCapability extends Error {}
+export class Throttled extends Error {}
 export class AmbiguousSend extends Error {}
 export class AdapterUnavailable extends Error {}

@@ -26,6 +26,8 @@ export type Options = {
   fetchImportedLinks: boolean;
   pages?: boolean;
   transcription?: boolean;
+  /** Members can have the agent post later. Off keeps what is planned but runs nothing. */
+  schedules?: boolean;
 };
 
 export function openStore({
@@ -35,6 +37,7 @@ export function openStore({
   embeddings,
   fetchImportedLinks,
   pages = true,
+  schedules,
 }: Options): DatabaseSync {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const file = join(dataDir, 'memory.sqlite');
@@ -122,6 +125,21 @@ export function openStore({
           path TEXT
         ) STRICT;
         CREATE INDEX IF NOT EXISTS source_jobs ON jobs(source);
+
+        -- What a member asked the agent to post later. Each run is a job of kind 'scheduled'.
+        CREATE TABLE IF NOT EXISTS schedules (
+          id INTEGER PRIMARY KEY,
+          source INTEGER NOT NULL REFERENCES events(id),
+          task TEXT NOT NULL,
+          cron TEXT,
+          zone TEXT NOT NULL,
+          next INTEGER,
+          until INTEGER,
+          memo TEXT,
+          runs INTEGER NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'active'
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS due ON schedules(next) WHERE status='active';
         CREATE INDEX IF NOT EXISTS queue ON jobs(priority,id) WHERE status='queued';
         CREATE INDEX IF NOT EXISTS running ON jobs(kind) WHERE status='running';
 
@@ -146,13 +164,11 @@ export function openStore({
         UPDATE jobs SET status=CASE WHEN attempts >= ${maxAttempts} THEN 'failed' ELSE 'queued' END,
           reason='Interrupted' WHERE status='running';
       `);
-      if (
-        !db
-          .prepare('PRAGMA table_info(jobs)')
-          .all()
-          .some((row) => row.name === 'generation')
-      )
+      const columns = db.prepare('PRAGMA table_info(jobs)').all();
+      if (!columns.some((row) => row.name === 'generation'))
         db.exec('ALTER TABLE jobs ADD COLUMN generation INTEGER NOT NULL DEFAULT 0');
+      if (!columns.some((row) => row.name === 'schedule'))
+        db.exec('ALTER TABLE jobs ADD COLUMN schedule INTEGER REFERENCES schedules(id)');
       // A switch to direct tags must not resume earlier background work.
       if (directTagsOnly)
         db.exec(`UPDATE jobs SET status='cancelled',reason='Direct tags only'
@@ -161,6 +177,9 @@ export function openStore({
               SELECT 1 FROM jobs r WHERE r.source=jobs.source AND r.kind='reply' AND r.status='queued'
             )
           )`);
+      if (!schedules)
+        db.exec(`UPDATE jobs SET status='cancelled',reason='Schedules disabled'
+        WHERE status='queued' AND kind='scheduled'`);
       if (!embeddings)
         db.exec(`UPDATE jobs SET status='cancelled',reason='Embeddings disabled'
         WHERE status='queued' AND kind='embed'`);

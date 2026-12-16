@@ -19,6 +19,8 @@ const defaults: Record<string, string> = {
   READ_PAGES: 'true',
   WEB_SEARCH: 'false',
   FETCH_IMPORTED_LINKS: 'false',
+  SCHEDULES: 'false',
+  TIMEZONE: 'UTC',
   AUDIT_DAYS: '30',
 };
 // An issue for a missing, redirected, linked, foreign or non-private path.
@@ -118,8 +120,21 @@ export function readiness(mode: Mode, config: Record<string, string>): string[] 
         `GROUP_ID in ${file} must be a numeric group JID such as 123456789@g.us or 123-456@g.us.`,
       );
   }
-  for (const key of ['DIRECT_TAGS_ONLY', 'READ_PAGES', 'WEB_SEARCH', 'FETCH_IMPORTED_LINKS'])
+  for (const key of [
+    'DIRECT_TAGS_ONLY',
+    'READ_PAGES',
+    'WEB_SEARCH',
+    'FETCH_IMPORTED_LINKS',
+    'SCHEDULES',
+  ])
     if (!['true', 'false'].includes(get(key))) add(`Set ${key} in ${file} to true or false.`);
+  // Mirrors validZone in src/shared/schedule.ts.
+  try {
+    if (!/^[A-Za-z0-9_+/-]{1,64}$/.test(get('TIMEZONE'))) throw new Error();
+    new Intl.DateTimeFormat('en-US', { timeZone: get('TIMEZONE') });
+  } catch {
+    add(`Set TIMEZONE in ${file} to an IANA time zone such as Europe/Berlin, or to UTC.`);
+  }
   for (const key of ['SMART_PROVIDER', 'QUICK_PROVIDER'])
     if (!providers.includes(get(key))) add(`Set ${key} in ${file} to openai or anthropic.`);
   for (const key of ['SMART_MODEL', 'QUICK_MODEL', 'TRANSCRIPTION_MODEL', 'EMBEDDING_MODEL'])

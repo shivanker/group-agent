@@ -50,6 +50,8 @@ These pairing instructions use the default Baileys transport. For an existing GO
 | `READ_PAGES`                          | `true`                   | Fetch eligible links and allow page reads through the gate. Shared URLs can trigger requests even without a tag.                                                            |
 | `WEB_SEARCH`                          | `false`                  | Allow a model to request one search per answer attempt using reduced terms from the question.                                                                               |
 | `FETCH_IMPORTED_LINKS`                | `false`                  | Allow page reads for imports and historical deliveries. It does not reschedule work for previously imported messages.                                                       |
+| `SCHEDULES`                           | `false`                  | Let members ask the agent to post later. See [scheduled tasks](#scheduled-tasks).                                                                                           |
+| `TIMEZONE`                            | `UTC`                    | The IANA time zone, such as `Europe/Berlin`, in which the agent reads and states scheduled times.                                                                           |
 | `GITHUB_REPOS`                        | blank                    | Let an answer read these repositories. See [GitHub lookups](#github-lookups).                                                                                               |
 
 To use just Anthropic, set both providers to `anthropic` and turn both OpenAI-only operations off. Use provider-side spending limits. In particular, a large import can generate one embedding per message, a smart consolidation every 20 originals and optional reads for every approved link. Disconnects or crashes can repeat billed calls.
@@ -129,6 +131,22 @@ Optional. An answer to a tagged question can then read the listed repositories: 
 4. Run `./agent doctor`, then `./agent restart` to recreate the gate and core.
 
 Every group member can ask for anything the token can read in those repositories, and the answer model receives it. Each request appears in the viewer under the provider `github`. Clear `GITHUB_REPOS` and restart to switch lookups off.
+
+## Scheduled tasks
+
+Optional. A member can then tag the agent to ask for a reminder, a follow-up or a repeating check, such as “remind us tomorrow at 9 to send the invoice”, “in two hours tell me whether the build passed” or “every weekday at 10, post the open pull requests, but only if there are any”. The agent confirms what it planned and the reply ends with a line that states the time, for example `⏰ Thu 2026-12-17 09:00 Europe/Berlin`. At that time it posts its message as a reply to the request. This is the only way it speaks without a fresh tag or reply. Read [what changes](../SECURITY.md#who-can-connect-to-what) first.
+
+1. Set `SCHEDULES=true` in `.env.live` and set `TIMEZONE` to the group's IANA time zone. A member in another zone can name a place or zone in the request.
+2. Run `./agent doctor`, then `./agent restart` to recreate the core. Restart the adapter too, because it reads the same setting: `./agent restart baileys`, or `systemctl --user restart group-agent-gowa` for GOWA.
+
+Members manage tasks in the chat: “what have you got scheduled?” and “cancel the standup reminder”. To change a task, ask the agent to cancel it and plan it again. Editing or deleting the message that asked for a task withdraws it without a notice.
+
+- A repeating task runs at most once an hour. A single task can be at most a year ahead. The group can have 20 tasks at a time.
+- Each run is an answer by the smart model with the lookups an answer has, so it costs as much. A repeating check can stay silent when it has nothing to report.
+- A run that fails three times is dropped. If the model could not write a single reminder, the agent posts the task's own wording instead, so the reminder is not lost. A repeating task waits for its next run.
+- Runs missed while the core was stopped collapse into one late run. The adapter accepts at most 30 scheduled messages an hour.
+- `./agent jobs` counts runs under the kind `scheduled`. A failure `rpc_403` means the adapter was not restarted with the setting, and `rpc_429` means the hourly limit was reached. Runs cannot be retried by hand.
+- Set `SCHEDULES=false` and restart to stop all runs. The list is kept and resumes when the setting returns. `DIRECT_TAGS_ONLY=true` also switches scheduled tasks off.
 
 ## Private viewer access
 

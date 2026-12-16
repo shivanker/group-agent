@@ -70,10 +70,10 @@ export function gowaClient(options: {
         return false;
       }
     },
-    /** Returns the ID of the message that GOWA sent. */
-    async send(messageId: string, text: string): Promise<string> {
+    /** Returns the ID of the message that GOWA sent. Only a planned message quotes nothing. */
+    async send(messageId: string | undefined, text: string): Promise<string> {
       // GOWA parses @digits even inside URLs and even with an empty mentions list.
-      if (!messageId || /@\d/.test(text)) throw new Error('Unsafe GOWA reply');
+      if (messageId === '' || /@\d/.test(text)) throw new Error('Unsafe GOWA reply');
       const result = await call(
         Buffer.from(JSON.stringify({ phone: groupId, message: text, reply_message_id: messageId })),
       );
