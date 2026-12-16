@@ -21,6 +21,8 @@ export const eventSchema = z.strictObject({
   groupId: id,
   messageId: id,
   senderId: id,
+  /** Only an import the operator ran with --names sets this. The core stores it apart from the message. */
+  senderName: z.string().trim().min(1).max(80).optional(),
   timestamp: z.number().int().nonnegative(), // Unix milliseconds, including edit time
   kind: z.enum(['message', 'edit', 'delete']),
   origin: z.enum(['live', 'history', 'import']),

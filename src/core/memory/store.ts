@@ -83,6 +83,13 @@ export function openStore({
 
         CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(body, derived);
 
+        -- Display names an operator chose to import, by the same pseudonymous
+        -- sender ID that events carry. Never a phone number or address.
+        CREATE TABLE IF NOT EXISTS members (
+          sender TEXT PRIMARY KEY,
+          name TEXT NOT NULL
+        ) STRICT;
+
         CREATE TABLE IF NOT EXISTS notes (
           id INTEGER PRIMARY KEY,
           category TEXT NOT NULL,

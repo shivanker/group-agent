@@ -87,7 +87,7 @@ export class Evidence {
     return {
       ref,
       time: new Date(event.timestamp).toISOString(),
-      sender: member(event.senderId),
+      sender: item.name ? clip(visibleText(item.name), 80) : member(event.senderId),
       kind: event.kind,
       origin: event.origin,
       forwarded: event.forwarded,

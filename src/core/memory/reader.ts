@@ -5,6 +5,8 @@ import { find } from './search.ts';
 
 export type Passage = {
   event: ChatEvent;
+  /** The sender's display name, when an import supplied one. */
+  name?: string;
   derived: { text: string; path: string }[];
   pending: number;
   failed: number;
@@ -46,6 +48,10 @@ export class MemoryReader {
       pending: 0,
       failed: 0,
     };
+    const member = this.#db
+      .prepare('SELECT name FROM members WHERE sender=?')
+      .get(passage.event.senderId);
+    if (member) passage.name = String(member.name);
     const items = this.#db
       .prepare(
         `SELECT status,text,path FROM jobs

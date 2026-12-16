@@ -86,6 +86,11 @@ export class Memory extends MemoryReader {
 
   // Compare against originals (including revised ones) to flag ambiguous imports.
   overlaps(timestamp: number, text: string): boolean {
+    return this.overlapping(timestamp, text).length > 0;
+  }
+
+  /** Sender IDs of the live or history originals an imported message may repeat. */
+  overlapping(timestamp: number, text: string): string[] {
     const rows = this.#db
       .prepare(
         `SELECT payload FROM events WHERE kind='message'
@@ -93,18 +98,33 @@ export class Memory extends MemoryReader {
       )
       .iterate(timestamp - 60_000, timestamp + 60_000);
     const wanted = normalize(text);
+    const senders: string[] = [];
     for (const { payload } of rows) {
       const event: ChatEvent = JSON.parse(String(payload));
-      if (event.origin !== 'import' && normalize(event.text) === wanted) return true;
+      if (event.origin !== 'import' && normalize(event.text) === wanted)
+        senders.push(event.senderId);
     }
-    return false;
+    return senders;
+  }
+
+  /** Records a display name for a pseudonymous sender ID. Anything like a phone number is ignored. */
+  setName(senderId: string, name: string): void {
+    const clean = normalize(name).slice(0, 80);
+    if (!clean || clean.replace(/\D/g, '').length >= 7) return;
+    this.#db
+      .prepare(
+        'INSERT INTO members(sender,name) VALUES(?,?) ON CONFLICT(sender) DO UPDATE SET name=excluded.name',
+      )
+      .run(id.parse(senderId), clean);
   }
 
   ingest(input: ChatEvent): boolean {
-    const event = eventSchema.parse(input);
+    // A name is kept in its own table. It never becomes part of a stored message.
+    const { senderName, ...event } = eventSchema.parse(input);
     if (event.groupId !== this.#options.groupId) throw new Error('Wrong group');
     const db = this.#db;
     const accepted = transaction(db, () => {
+      if (senderName && event.origin === 'import') this.setName(event.senderId, senderName);
       const { eventId, messageId, kind, timestamp } = event;
       const result = db
         .prepare(
