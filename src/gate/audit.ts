@@ -62,7 +62,9 @@ export class Audit {
   readonly #db: DatabaseSync;
   readonly #retentionMs: number;
   #pruneAt = 0;
-  constructor(path: string, days: number) {
+  readonly #component: AuditEntry['component'];
+  constructor(path: string, days: number, component: 'core' | 'playground' = 'core') {
+    this.#component = component;
     if (!Number.isInteger(days) || days < 1 || days > 3650)
       throw new Error('Invalid audit retention');
     this.#retentionMs = days * 86_400_000;
@@ -108,7 +110,7 @@ export class Audit {
       .run(
         Date.now(),
         attempt.trace,
-        attempt.component ?? 'core',
+        attempt.component ?? this.#component,
         attempt.operation,
         attempt.provider ?? null,
         attempt.model ?? null,
@@ -170,7 +172,12 @@ export class Audit {
     reason: Reason = 'not authorized',
   ) {
     const error = new Denied(reason);
-    this.begin({ component, trace, operation, method: 'CHECK' }).failed(error);
+    this.begin({
+      component: component === 'core' ? this.#component : component,
+      trace,
+      operation,
+      method: 'CHECK',
+    }).failed(error);
     return error;
   }
   close() {

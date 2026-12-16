@@ -22,6 +22,14 @@ The [host CLI](scripts/agent.ts) uses a separate operator credential to read agg
 
 The [model loop](src/core/answer.ts) can search group memory, look up notes, request a web search, read a permitted page or return an answer. It has five turns. It has no shell, file access, arbitrary HTTP tool, write tool or destination picker. Notes are untrusted evidence. Only a literal direct command writes an instruction. The adapter decides the destination and consumes the handle durably before sending. Baileys disables automatic link previews.
 
+## Playground isolation
+
+The [playground](docs/operations.md#private-playground) is separate from the audit viewer. The viewer only links to it on local HTTP and keeps its read-only audit mount and inbound-only filter. The demo uses that same filter on a separate loopback-published bridge and has no service credentials or persistent volumes.
+
+In a private session the CLI forwards loopback TCP to a dedicated Unix socket. The worker has no network, adapter socket, WhatsApp session, provider key, core RPC token or write access to group storage. It sees only a read-only memory database or a temporary projection of the stopped GOWA intake queue. The question is a virtual passage without a reply handle. Only the configured model roles are available through a separate instance of the gate with a fresh socket secret, temporary source ledger, no adapter listener and disabled web tools. Gate audit retention still applies.
+
+The worker checks the exact Host and POST Origin. A fresh session key protects private history and draft requests. Each private draft additionally requires a provider opt-in. The key stays in tab memory and never appears in URLs. Keep the terminal, browser and extensions private. Uploaded media and projected intake text use temporary memory-backed storage. An abrupt host process kill can leave private session files under `/dev/shm/group-agent-*` until cleanup or reboot. No preview listens for new group messages.
+
 ## What the gate enforces
 
 - [Provider operations](src/gate/providers.ts) build the request URL, method, model, credentials and tool configuration inside the gate. The caller supplies bounded inputs. The only hosted tool is the configured native video reader. See [provider contracts](docs/models.md).

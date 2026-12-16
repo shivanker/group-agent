@@ -18,6 +18,10 @@ The demo builds and starts the services, replays synthetic events and prints one
 
 Open the [request viewer](http://127.0.0.1:4663/) on the host. Select a row to follow a trace through its related attempts. To use the viewer remotely, see [private access](docs/operations.md#private-viewer-access). Running the demo again adds another synthetic conversation.
 
+Choose **Playground** in the local viewer or [open the offline playground](http://127.0.0.1:4665/). Try “When is the release?”, quote a message, attach files and switch between the two deterministic sample models. Expand the evidence and tool calls to see what informed the draft. This uses a separate synthetic conversation. Files go through the normal media pipeline with simulated descriptions and speech. No question becomes a group message, note or job.
+
+[Private sessions with real models](docs/operations.md#private-playground) require a separate, explicit launch and permission for each draft. They never run a WhatsApp adapter.
+
 ```sh
 npm run verify:compose  # also checks isolation, denied requests, import and restart
 npm run demo:stop       # stops the demo and preserves its private data

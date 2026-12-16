@@ -364,3 +364,16 @@ test(
     assert(!calls.some((call) => call.includes('down')));
   },
 );
+
+test('a leftover preview cannot be restarted or promoted to a live deployment', { skip }, (t) => {
+  const { configure, run, running } = fixture(t);
+  configure();
+  assert.match(run(['playground', '--allow-providers'], 1).output, /private terminal/);
+  running('gate', 'viewer', 'playground');
+  for (const command of ['start', 'restart', 'update', 'doctor']) {
+    const { calls, output } = run([command], 1);
+    assert.match(output, /playground.*agent stop/);
+    assert(!calls.flat().some((arg) => ['up', 'down', 'build'].includes(arg)));
+  }
+  assert.equal(run(['stop']).calls[0]?.at(-1), 'down');
+});

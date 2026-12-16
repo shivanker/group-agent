@@ -11,6 +11,8 @@ const commands = {
   logs: 'Show the last 50 service log lines. Use -f to follow',
   pair: 'Link WhatsApp in a private terminal, with the adapter stopped',
   doctor: 'Check local configuration, Docker and service health without provider calls',
+  playground:
+    'Open private drafts with --allow-providers, optionally --intake. Demo starts with npm run demo',
   viewer: 'Print local and configured private viewer URLs',
   import: 'Preview a UTF-8 export from a file or stdin. --commit writes it',
   jobs: 'Count current jobs by kind and status without printing chat data',
@@ -22,6 +24,8 @@ const commands = {
 type Command = keyof typeof commands;
 
 const options = {
+  'allow-providers': { type: 'boolean' },
+  intake: { type: 'boolean' },
   'core-only': { type: 'boolean' },
   follow: { type: 'boolean', short: 'f' },
   tail: { type: 'string' },
@@ -32,6 +36,7 @@ const options = {
   kind: { type: 'string' },
 } as const;
 const allowed: Partial<Record<Command, (keyof typeof options)[]>> = {
+  playground: ['allow-providers', 'intake'],
   start: ['core-only'],
   logs: ['follow', 'tail'],
   import: ['commit', 'month-first', 'include-overlaps', 'offset-minutes'],
@@ -101,6 +106,10 @@ export function parseCommand(args: string[]) {
     )
       throw invalid();
   }
+  if (command === 'playground' && (values.demo || !values['allow-providers']))
+    throw new OperatorError(
+      'Use npm run demo for offline drafts. Only with consent, use ./agent playground --allow-providers for private group context.',
+    );
   if (values.demo && command === 'pair')
     throw new OperatorError('Pairing is disabled in the demo.');
   if (values.tail !== undefined && !/^(?:[1-9]\d{0,3}|10000)$/.test(values.tail))

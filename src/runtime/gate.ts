@@ -9,7 +9,10 @@ import { gateServers } from '../gate/server.ts';
 import { demo, endpoint, flag, group, onShutdown, readSecret, run } from './common.ts';
 
 run(async () => {
-  const adapter = endpoint('gate-adapter'),
+  const preview = flag('PLAYGROUND_ONLY');
+  // Bound provider access even if the foreground launcher is killed.
+  if (preview) setTimeout(() => process.kill(process.pid, 'SIGTERM'), 32 * 60_000).unref();
+  const adapter = preview ? undefined : endpoint('gate-adapter'),
     core = endpoint('gate-core');
   const presets = resolvePresets(process.env);
   const keys = demo
@@ -26,26 +29,30 @@ run(async () => {
       throw error;
     }
   }
-  const sources = new Sources('/state/sources.sqlite', group);
-  const audit = new Audit('/audit/requests.sqlite', Number(process.env.AUDIT_DAYS ?? 30));
+  const sources = new Sources(preview ? ':memory:' : '/state/sources.sqlite', group);
+  const audit = new Audit(
+    '/audit/requests.sqlite',
+    Number(process.env.AUDIT_DAYS ?? 30),
+    preview ? 'playground' : 'core',
+  );
   const prune = setInterval(() => audit.prune(), 3600_000);
   const servers = gateServers({
     audit,
     sources,
     models: (trace) =>
       demo ? offlineModels(audit, trace) : providers({ audit, presets, keys }, trace),
-    search: !demo && flag('WEB_SEARCH'),
-    pages: flag('READ_PAGES'),
+    search: !preview && !demo && flag('WEB_SEARCH'),
+    pages: !preview && flag('READ_PAGES'),
     fetchImportedLinks: flag('FETCH_IMPORTED_LINKS'),
     transport: demo ? offlineTransport : undefined,
     resolveReply: demo ? offlineResolve : undefined,
     coreToken: core.token,
-    adapterToken: adapter.token,
-    importToken: readSecret('import'),
-    tunnels: !demo && process.env.WHATSAPP_TRANSPORT !== 'gowa',
+    adapterToken: adapter?.token ?? '',
+    importToken: preview ? '' : readSecret('import'),
+    tunnels: !preview && !demo && process.env.WHATSAPP_TRANSPORT !== 'gowa',
   });
   await listenLocal(servers.core, core.socketPath);
-  await listenLocal(servers.adapter, adapter.socketPath);
+  if (adapter) await listenLocal(servers.adapter, adapter.socketPath);
   console.info(
     demo
       ? 'Offline demo. Only synthetic responses are enabled.'
@@ -54,7 +61,7 @@ run(async () => {
   onShutdown(() => {
     clearInterval(prune);
     servers.core.close();
-    servers.adapter.close();
+    if (adapter) servers.adapter.close();
     sources.close();
     audit.close();
   });
