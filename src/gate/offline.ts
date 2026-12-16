@@ -45,6 +45,7 @@ export function offlineModels(audit: Audit, trace: string): ModelClient {
     embed: async (text) => fixture('embed', 'embedding', () => [/release/i.test(text) ? 1 : 0, 1]),
     complete: async (request) =>
       fixture('complete', request.role, () => {
+        if (request.system.startsWith('Screen text')) return '{"secrets":[]}';
         if (request.role === 'quick') return 'The revised schedule confirms Monday.';
         const context = JSON.parse(request.prompt);
         if (context.batch) return '{"notes":[]}';
