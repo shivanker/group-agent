@@ -1,6 +1,6 @@
 # Contributing
 
-Start with [the plan](PLAN.md) and [security boundaries](SECURITY.md). Keep changes small, add regression tests for observable behavior and use **synthetic fixtures only**. Never commit real identifiers, invite links, credentials, logs, media, chat exports, notes or databases. Check the staged diff and untracked paths before committing.
+Start with the [security boundaries](SECURITY.md). Keep changes small, add regression tests for observable behavior and use **synthetic fixtures only**. Never commit real identifiers, invite links, credentials, logs, media, chat exports, notes or databases. Check the staged diff and untracked paths before committing.
 
 ## Local checks
 

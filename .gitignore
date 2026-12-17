@@ -52,3 +52,6 @@ coverage/
 *.avi
 *.mkv
 *.crypt[0-9]*
+
+# Plans are working documents, kept out of the repository
+/PLAN*.md

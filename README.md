@@ -68,6 +68,6 @@ npm ci --ignore-scripts
 npm run check
 ```
 
-The media tests need FFmpeg and ffprobe with the `fd` protocol and an MP3 encoder. See [contributing](CONTRIBUTING.md) for the test layout and review checklist. [PLAN.md](PLAN.md) records the scope. Apart from tasks that a member scheduled, proactive sending remains out of scope for v1.
+The media tests need FFmpeg and ffprobe with the `fd` protocol and an MP3 encoder. See [contributing](CONTRIBUTING.md) for the test layout and review checklist. Apart from tasks that a member scheduled, proactive sending remains out of scope for v1.
 
 [MIT license](LICENSE)
