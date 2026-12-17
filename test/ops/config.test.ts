@@ -152,6 +152,14 @@ test('live readiness requires a group and the keys the gate needs', { skip }, (t
   ]);
   write('github', 'synthetic-token\n');
   assert.deepEqual(check(), []);
+  for (const names of ['acme/secrets', 'acme/widgets,tools', 'https://github.com/acme/tools']) {
+    env({ ...live, GITHUB_REPOS: 'acme/widgets,acme/tools', GITHUB_ISSUE_REPOS: names });
+    assert.deepEqual(check(), [
+      'GITHUB_ISSUE_REPOS in .env.live must be blank or name repositories that GITHUB_REPOS lists, separated by commas.',
+    ]);
+  }
+  env({ ...live, GITHUB_REPOS: 'acme/widgets,acme/tools', GITHUB_ISSUE_REPOS: 'Acme/Tools' });
+  assert.deepEqual(check(), []);
 });
 
 test('readiness reports invalid settings and unsafe storage without values', { skip }, (t) => {

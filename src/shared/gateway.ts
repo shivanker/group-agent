@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { githubRequest, type GithubRequest } from './github.ts';
+import { githubRequest, issueChange, type GithubRequest, type IssueChange } from './github.ts';
 import type { ModelClient } from './models.ts';
 import { callLocal, type Endpoint } from './rpc.ts';
 import { resultSchema, type SearchResult } from './search.ts';
@@ -30,7 +30,7 @@ export const operation = z.discriminatedUnion('op', [
     trace: traceId,
     role: z.enum(['smart', 'quick']),
     prompt: z.string().max(200_000),
-    system: z.string().max(10_000),
+    system: z.string().max(16_000),
     files: z.array(file).max(8).optional(),
   }),
   z.strictObject({
@@ -47,12 +47,15 @@ export const operation = z.discriminatedUnion('op', [
     terms: z.array(z.string().max(100)).max(10),
   }),
   z.strictObject({ op: z.literal('github'), trace: traceId, ...githubRequest.shape }),
+  z.strictObject({ op: z.literal('issue'), trace: traceId, ...issueChange.shape }),
 ]);
 
 export interface Gateway extends ModelClient {
   read(url: string): Promise<string>;
   search(terms: string[]): Promise<SearchResult[]>;
   github(request: GithubRequest): Promise<unknown>;
+  /** Files an issue, or changes one, where the operator allowed it. */
+  issue(change: IssueChange): Promise<unknown>;
 }
 
 export function remoteGate(endpoint: Endpoint, trace: string): Gateway {
@@ -78,5 +81,6 @@ export function remoteGate(endpoint: Endpoint, trace: string): Gateway {
     read: async (url) => z.string().parse(await call({ op: 'page', url })),
     search: async (terms) => z.array(resultSchema).parse(await call({ op: 'search', terms })),
     github: (request) => call({ op: 'github', ...request }),
+    issue: (change) => call({ op: 'issue', ...change }),
   };
 }

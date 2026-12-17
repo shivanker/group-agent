@@ -1,8 +1,13 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { githubRequest, parseRepos } from '../../src/shared/github.ts';
+import {
+  githubRequest,
+  issueChange,
+  parseIssueRepos,
+  parseRepos,
+} from '../../src/shared/github.ts';
 import { Audit, newTrace } from '../../src/gate/audit.ts';
-import { github } from '../../src/gate/github.ts';
+import { changeIssue, github } from '../../src/gate/github.ts';
 import type { Transport } from '../../src/gate/network.ts';
 import { Sources } from '../../src/gate/sources.ts';
 
@@ -308,4 +313,189 @@ test('accepts a short list of owner/name repositories', () => {
   for (const raw of ['widgets', 'acme/..', 'acme/a/b', 'https://github.com/acme/widgets', 'a/b c'])
     assert.throws(() => parseRepos(raw), /Invalid GITHUB_REPOS/);
   assert.throws(() => parseRepos(Array(9).fill('a/b').join(',')), /Invalid GITHUB_REPOS/);
+});
+
+// A repository that accepts issues. Records every request and answers a write with the stored issue.
+function writable(t: TestContext, status: { POST?: number; PATCH?: number } = {}) {
+  const audit = new Audit(':memory:', 1);
+  const sources = new Sources(':memory:', 'group');
+  t.after(() => {
+    audit.close();
+    sources.close();
+  });
+  const stored = new Map<number, Record<string, unknown>>([
+    [3, { number: 3, title: 'Old title', state: 'open', body: 'Old text' }],
+    [4, { number: 4, title: 'A change', state: 'open', pull_request: {} }],
+    [5, { number: 5, title: 'Long', state: 'open', body: 'x'.repeat(3001) }],
+  ]);
+  const calls: { method: string; path: string; body?: unknown }[] = [];
+  const transport: Transport = async (req) => {
+    assert.equal(req.url.origin, 'https://api.github.com');
+    assert.equal(req.url.search, '');
+    assert.equal(req.headers?.authorization, 'Bearer synthetic-token');
+    const body = req.body && JSON.parse(req.body.toString('utf8'));
+    calls.push({ method: req.method, path: req.url.pathname, ...(body ? { body } : {}) });
+    const reply = (code: number, value: unknown) => ({
+      status: code,
+      headers: {},
+      body: Buffer.from(JSON.stringify(value)),
+    });
+    const refused = status[req.method as 'POST' | 'PATCH'];
+    if (refused) return reply(refused, { message: 'Refused' });
+    const number =
+      req.method === 'POST' ? stored.size + 4 : Number(req.url.pathname.split('/').at(-1));
+    const old = stored.get(number);
+    if (req.method !== 'POST' && !old) return reply(404, { message: 'Not Found' });
+    const item = { ...old, ...body, number, html_url: `${home}/issues/${number}` };
+    stored.set(number, { state: 'open', ...item });
+    return reply(req.method === 'POST' ? 201 : 200, stored.get(number));
+  };
+  const policy = {
+    audit,
+    sources,
+    transport,
+    github: {
+      repos: ['acme/widgets', 'acme/tools'],
+      token: 'synthetic-token',
+      issues: ['acme/widgets'],
+    },
+  };
+  return { policy, sources, calls };
+}
+
+test('files one issue for a request, only where the operator allowed it', async (t) => {
+  const { policy, sources, calls } = writable(t);
+  const trace = newTrace();
+  const file = { repo: 'Acme/Widgets', title: 'Login fails', body: 'Steps: tap *Sign in*.' };
+  const closed = { ...policy, github: { ...policy.github, issues: undefined } };
+  await assert.rejects(changeIssue(closed, trace, file), /issues not enabled/);
+  // Readable, but not opened for issues.
+  await assert.rejects(
+    changeIssue(policy, trace, { ...file, repo: 'acme/tools' }),
+    /issues not enabled/,
+  );
+  await assert.rejects(
+    changeIssue({ ...policy, github: undefined }, trace, file),
+    /github disabled/,
+  );
+  for (const change of [
+    { repo: 'acme/widgets' },
+    { repo: 'acme/widgets', body: 'No title' },
+    { repo: 'acme/widgets', title: 'Born closed', state: 'closed' as const },
+    { repo: 'acme/widgets', number: 3 },
+  ])
+    await assert.rejects(changeIssue(policy, trace, change), /invalid operation/);
+  assert.equal(calls.length, 0);
+
+  const url = home + '/issues/7';
+  assert.deepEqual(await wire(changeIssue(policy, trace, file)), {
+    filed: true,
+    number: 7,
+    title: 'Login fails',
+    state: 'open',
+    labels: [],
+    comments: 0,
+    url,
+  });
+  assert.deepEqual(calls, [
+    {
+      method: 'POST',
+      path: '/repos/acme/widgets/issues',
+      body: { title: 'Login fails', body: 'Steps: tap *Sign in*.' },
+    },
+  ]);
+  assert.equal(sources.find(url), 'github ' + trace);
+
+  // The job runs again after a failed send, or the model asks twice: still one issue.
+  const again = await wire(changeIssue(policy, trace, { ...file, title: 'Login is broken' }));
+  assert.match(again.note, /already filed/);
+  assert.deepEqual([again.number, again.title, again.url], [7, 'Login fails', url]);
+  assert.deepEqual(
+    calls.map((call) => call.method),
+    ['POST', 'GET'],
+  );
+  // Another request files its own.
+  assert.equal((await wire(changeIssue(policy, newTrace(), file))).number, 8);
+});
+
+test('changes the title, description or state of an issue and nothing else', async (t) => {
+  const { policy, sources, calls } = writable(t);
+  const trace = newTrace();
+  const edit = (change: object) =>
+    wire(changeIssue(policy, trace, issueChange.parse({ repo: 'acme/widgets', ...change })));
+
+  const closed = await edit({ number: 3, state: 'closed' });
+  assert.deepEqual(
+    [closed.changed, closed.state, closed.title],
+    [['state'], 'closed', 'Old title'],
+  );
+  await edit({ number: 3, title: ' New title ', body: 'New text' });
+  assert.deepEqual(calls, [
+    { method: 'GET', path: '/repos/acme/widgets/issues/3' },
+    { method: 'PATCH', path: '/repos/acme/widgets/issues/3', body: { state: 'closed' } },
+    { method: 'GET', path: '/repos/acme/widgets/issues/3' },
+    {
+      method: 'PATCH',
+      path: '/repos/acme/widgets/issues/3',
+      body: { title: 'New title', body: 'New text' },
+    },
+  ]);
+  assert.equal(sources.find(home + '/issues/3'), 'github ' + trace);
+
+  // Nothing is sent for a pull request, a description a lookup cannot show whole, or a gap.
+  assert.match((await edit({ number: 4, title: 'Mine now' })).error, /pull request/);
+  assert.match((await edit({ number: 5, body: 'Short' })).error, /too long to rewrite/);
+  assert.equal((await edit({ number: 5, title: 'Shorter' })).title, 'Shorter');
+  assert.deepEqual(await edit({ number: 99, state: 'closed' }), {
+    error: 'No issue 99 in acme/widgets.',
+  });
+  assert.equal(calls.filter((call) => call.method === 'PATCH').length, 3);
+
+  for (const extra of [
+    { labels: ['bug'] },
+    { assignees: ['octocat'] },
+    { state: 'deleted' },
+    { state_reason: 'not_planned' },
+    { method: 'DELETE' },
+    { path: '/repos/acme/secrets/issues' },
+    { title: 'x'.repeat(201) },
+    { body: 'x'.repeat(3001) },
+  ])
+    assert.equal(issueChange.safeParse({ repo: 'a/b', number: 1, ...extra }).success, false);
+});
+
+test('issue changes stop at ten an hour, and a refusal by GitHub is said in words', async (t) => {
+  const { policy, sources, calls } = writable(t);
+  for (let n = 0; n < 10; n++)
+    await changeIssue(policy, newTrace(), { repo: 'acme/widgets', title: 'Issue ' + n });
+  const eleventh = { repo: 'acme/widgets', number: 3, state: 'closed' as const };
+  await assert.rejects(changeIssue(policy, newTrace(), eleventh), /rate limited/);
+  assert.equal(calls.filter((call) => call.method !== 'GET').length, 10);
+  // The hour has passed.
+  sources.takeIssueChange(Date.now() + 3600_001);
+
+  const readOnly = writable(t, { POST: 403, PATCH: 404 });
+  for (const change of [{ title: 'Denied' }, { number: 3, title: 'Denied' }]) {
+    const result = await wire(
+      changeIssue(readOnly.policy, newTrace(), { repo: 'acme/widgets', ...change }),
+    );
+    assert.match(result.error, /GitHub refused\. Its token may not be allowed to write issues/);
+  }
+  assert.equal(readOnly.sources.find(home + '/issues/3'), undefined);
+  await assert.rejects(
+    changeIssue(writable(t, { POST: 500 }).policy, newTrace(), {
+      repo: 'acme/widgets',
+      title: 'Down',
+    }),
+    /GitHub request failed/,
+  );
+});
+
+test('issue repositories must be among the readable ones', () => {
+  const readable = ['acme/widgets', 'Octo-Cat/hello.world'];
+  assert.deepEqual(parseIssueRepos(' octo-cat/Hello.World ,', readable), ['Octo-Cat/hello.world']);
+  assert.deepEqual(parseIssueRepos('', readable), []);
+  assert.deepEqual(parseIssueRepos(undefined, readable), []);
+  for (const raw of ['acme/tools', 'widgets', 'acme/widgets,acme/..'])
+    assert.throws(() => parseIssueRepos(raw, readable), /Invalid GITHUB_ISSUE_REPOS/);
 });

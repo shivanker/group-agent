@@ -271,6 +271,26 @@ test('each run has its own trace and a run cannot plan another', async (t) => {
   );
 });
 
+test('a run cannot file or change an issue', async (t) => {
+  const g = group(t, { ...planning, github: ['acme/widgets'], issues: ['acme/widgets'] });
+  const gate = g.options.gate();
+  let changes = 0;
+  g.options.gate = () => ({ ...gate, issue: async () => ({ filed: !!++changes }) });
+  await g.ask('@123456789 check the build daily', plan({ cron: '0 9 * * *' }), say('Sure.'));
+  assert.match(g.prompts[0]!.system, /file_issue/);
+  await g.at(
+    nine(17),
+    '{"action":"file_issue","repo":"acme/widgets","title":"The build failed"}',
+    say('The build failed.'),
+  );
+  assert.deepEqual(g.results(), [
+    { error: 'Unavailable or not permitted. Do not assume a result.' },
+  ]);
+  assert.doesNotMatch(g.prompts.at(-1)!.system, /file_issue/);
+  assert.equal('issueRepos' in g.prompts.at(-1)!, false);
+  assert.equal(changes, 0);
+});
+
 test('a plan the clock cannot honour is explained to the model and nothing is stored', async (t) => {
   const g = group(t);
   await g.ask(

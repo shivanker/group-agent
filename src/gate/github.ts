@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { GithubRequest } from '../shared/github.ts';
+import { issueBodyLimit, type GithubRequest, type IssueChange } from '../shared/github.ts';
 import { Audit, Denied } from './audit.ts';
 import { send, type Transport } from './network.ts';
 import type { Sources } from './sources.ts';
@@ -7,7 +7,8 @@ import type { Sources } from './sources.ts';
 export type GithubPolicy = {
   audit: Audit;
   sources: Sources;
-  github?: { repos: string[]; token: string };
+  /** "issues" names the listed repositories where issues may be filed and edited. */
+  github?: { repos: string[]; token: string; issues?: string[] };
   transport?: Transport;
 };
 
@@ -127,6 +128,105 @@ function fileRow(file: z.infer<typeof changed>) {
   };
 }
 
+type Call = {
+  operation: 'github' | 'issue';
+  method: 'GET' | 'POST' | 'PATCH';
+  path: string;
+  params?: Record<string, string | number | undefined>;
+  body?: Record<string, string>;
+};
+
+// Every request to GitHub goes through here. A read stays inside the
+// repository or its search. A write reaches only the repository's issues: POST
+// files one and PATCH changes one by number. Nothing is returned for an
+// address GitHub does not have, or for a write that it refuses.
+async function call<T>(
+  policy: GithubPolicy,
+  trace: string,
+  repo: string,
+  { operation, method, path, params = {}, body }: Call,
+  schema: z.ZodType<T>,
+): Promise<T | undefined> {
+  const scope = '/repos/' + repo;
+  const url = new URL(api + path);
+  for (const [key, value] of Object.entries(params))
+    if (value !== undefined) url.searchParams.set(key, String(value));
+  return policy.audit.track(
+    { trace, operation, provider: 'github', method, url },
+    async (progress) => {
+      // Check the address as it will be sent, after dot segments resolve.
+      const search =
+        url.pathname === '/search/issues' &&
+        url.searchParams.get('q')?.startsWith('repo:' + repo + ' ');
+      const issues = scope + '/issues';
+      const allowed =
+        method === 'GET'
+          ? search || url.pathname === scope || url.pathname.startsWith(scope + '/')
+          : method === 'POST'
+            ? url.pathname === issues
+            : url.pathname.startsWith(issues + '/') &&
+              /^[1-9]\d*$/.test(url.pathname.slice(issues.length + 1));
+      if (url.origin !== api || !allowed || (method !== 'GET' && url.search))
+        throw new Denied('disallowed destination');
+      const response = await (policy.transport ?? send)(
+        {
+          url,
+          method,
+          headers: {
+            authorization: 'Bearer ' + policy.github!.token,
+            accept: 'application/vnd.github+json',
+            'x-github-api-version': '2022-11-28',
+            'user-agent': 'group-agent/0.1',
+            ...(body ? { 'content-type': 'application/json' } : {}),
+          },
+          body: body && Buffer.from(JSON.stringify(body)),
+          maxBytes: 4 * 1024 * 1024,
+          timeoutMs: 20_000,
+        },
+        progress,
+      );
+      // A token that may not write, or a repository without issues.
+      const refused = method !== 'GET' && [403, 410].includes(response.status);
+      if (response.status === 404 || refused) return undefined;
+      if (response.status !== (method === 'POST' ? 201 : 200))
+        throw new Error('GitHub request failed');
+      return schema.parse(JSON.parse(response.body.toString('utf8')));
+    },
+  );
+}
+
+function repoLinks(policy: GithubPolicy, trace: string, repo: string) {
+  const home = 'https://github.com/' + repo.toLowerCase();
+  const links = new Set<string>();
+  return {
+    // Only a link into the repository is passed on. The reply may cite it.
+    link(url: string | null | undefined) {
+      const lower = url?.toLowerCase();
+      if (!url || (lower !== home && !lower!.startsWith(home + '/'))) return;
+      links.add(url);
+      return url;
+    },
+    grant() {
+      for (const url of links) policy.sources.github(trace, url);
+    },
+  };
+}
+
+type Link = (url: string | null | undefined) => string | undefined;
+const issueRow = (item: z.infer<typeof issue>, link: Link) => ({
+  number: item.number,
+  title: clip(item.title, 200),
+  state: item.pull_request?.merged_at ? 'merged' : item.state,
+  draft: item.draft || undefined,
+  author: item.user?.login,
+  labels: item.labels.map((label) => label.name).slice(0, 8),
+  assignees: item.assignees?.map((person) => person.login).slice(0, 5),
+  comments: item.comments,
+  created: item.created_at ?? undefined,
+  updated: item.updated_at ?? undefined,
+  url: link(item.html_url),
+});
+
 // Read-only lookups in the configured repositories. The gate chooses every
 // endpoint, sends GET alone and keeps the token. The reply may cite only the
 // repository links returned here.
@@ -136,75 +236,20 @@ export async function github(
   request: GithubRequest,
 ): Promise<unknown> {
   if (!policy.github) throw new Denied('github disabled');
-  const { repos, token } = policy.github;
-  const repo = repos.find((name) => name.toLowerCase() === request.repo.toLowerCase());
+  const repo = policy.github.repos.find(
+    (name) => name.toLowerCase() === request.repo.toLowerCase(),
+  );
   if (!repo) throw new Denied('repository not configured');
   const scope = '/repos/' + repo;
-  const home = 'https://github.com/' + repo.toLowerCase();
   const missing = { error: 'Not found in ' + repo + '.' };
-  const links = new Set<string>();
-  function link(url: string | null | undefined) {
-    const lower = url?.toLowerCase();
-    if (!url || (lower !== home && !lower!.startsWith(home + '/'))) return;
-    links.add(url);
-    return url;
-  }
+  const { link, grant } = repoLinks(policy, trace, repo);
 
-  async function get<T>(
+  const get = <T>(
     path: string,
     params: Record<string, string | number | undefined>,
     schema: z.ZodType<T>,
-  ): Promise<T | undefined> {
-    const url = new URL(api + path);
-    for (const [key, value] of Object.entries(params))
-      if (value !== undefined) url.searchParams.set(key, String(value));
-    return policy.audit.track(
-      { trace, operation: 'github', provider: 'github', method: 'GET', url },
-      async (progress) => {
-        // Check the address as it will be sent, after dot segments resolve.
-        const search =
-          url.pathname === '/search/issues' &&
-          url.searchParams.get('q')?.startsWith('repo:' + repo + ' ');
-        if (
-          url.origin !== api ||
-          !(search || url.pathname === scope || url.pathname.startsWith(scope + '/'))
-        )
-          throw new Denied('disallowed destination');
-        const response = await (policy.transport ?? send)(
-          {
-            url,
-            method: 'GET',
-            headers: {
-              authorization: 'Bearer ' + token,
-              accept: 'application/vnd.github+json',
-              'x-github-api-version': '2022-11-28',
-              'user-agent': 'group-agent/0.1',
-            },
-            maxBytes: 4 * 1024 * 1024,
-            timeoutMs: 20_000,
-          },
-          progress,
-        );
-        if (response.status === 404) return undefined;
-        if (response.status !== 200) throw new Error('GitHub request failed');
-        return schema.parse(JSON.parse(response.body.toString('utf8')));
-      },
-    );
-  }
+  ) => call(policy, trace, repo, { operation: 'github', method: 'GET', path, params }, schema);
 
-  const issueRow = (item: z.infer<typeof issue>) => ({
-    number: item.number,
-    title: clip(item.title, 200),
-    state: item.pull_request?.merged_at ? 'merged' : item.state,
-    draft: item.draft || undefined,
-    author: item.user?.login,
-    labels: item.labels.map((label) => label.name).slice(0, 8),
-    assignees: item.assignees?.map((person) => person.login).slice(0, 5),
-    comments: item.comments,
-    created: item.created_at ?? undefined,
-    updated: item.updated_at ?? undefined,
-    url: link(item.html_url),
-  });
   const commitRow = (item: z.infer<typeof commit>) => ({
     sha: item.sha.slice(0, 10),
     message: clip(item.commit.message, 300),
@@ -315,7 +360,9 @@ export async function github(
             state,
             order: 'recently updated first',
             // Whatever the search grammar does, show only this repository's rows.
-            items: found.items.filter((item) => link(item.html_url)).map(issueRow),
+            items: found.items
+              .filter((item) => link(item.html_url))
+              .map((item) => issueRow(item, link)),
           }
         );
       }
@@ -323,12 +370,12 @@ export async function github(
         const item = await get(`${scope}/issues/${numbered()}`, {}, issue);
         if (!item) return missing;
         return {
-          ...issueRow(item),
+          ...issueRow(item, link),
           kind: item.pull_request ? 'pull request' : 'issue',
           reason: item.state_reason ?? undefined,
           milestone: item.milestone?.title,
           closed: item.closed_at ?? undefined,
-          body: clip(item.body, 3000),
+          body: clip(item.body, issueBodyLimit),
           latestComments: await discussion(item.number, item.comments, 6, 1000),
         };
       }
@@ -345,7 +392,7 @@ export async function github(
         ]);
         const listed = fit((files ?? []).map(fileRow), 3000);
         return {
-          ...issueRow(item),
+          ...issueRow(item, link),
           state: item.merged ? 'merged' : item.state,
           merged: item.merged_at ?? undefined,
           mergeable: item.mergeable_state ?? undefined,
@@ -495,6 +542,70 @@ export async function github(
   }
 
   const result = (await lookup()) ?? missing;
-  for (const url of links) policy.sources.github(trace, url);
+  grant();
+  return result;
+}
+
+// The agent's only writes. It files an issue, or changes the title, the
+// description or the state of one, in a repository that the operator opened
+// for this. The gate chooses both endpoints and sends nothing but those fields.
+export async function changeIssue(
+  policy: GithubPolicy,
+  trace: string,
+  change: IssueChange,
+): Promise<unknown> {
+  if (!policy.github) throw new Denied('github disabled');
+  const repo = policy.github.issues?.find(
+    (name) => name.toLowerCase() === change.repo.toLowerCase(),
+  );
+  if (!repo) throw new Denied('issues not enabled');
+  const { number, title, body, state } = change;
+  const edit = { title, body, state };
+  if (number === undefined ? !title || state : !Object.values(edit).some((x) => x !== undefined))
+    throw new Denied('invalid operation');
+  const path = '/repos/' + repo + '/issues';
+  const { link, grant } = repoLinks(policy, trace, repo);
+  const refusal = {
+    error: `GitHub refused. Its token may not be allowed to write issues in ${repo}, or the repository has issues switched off.`,
+  };
+  const read = (n: number) =>
+    call(policy, trace, repo, { operation: 'issue', method: 'GET', path: `${path}/${n}` }, issue);
+  const write = (method: 'POST' | 'PATCH', to: string, fields: Record<string, string>) => {
+    policy.sources.takeIssueChange();
+    return call(policy, trace, repo, { operation: 'issue', method, path: to, body: fields }, issue);
+  };
+  const fields = Object.fromEntries(
+    Object.entries(edit).filter((entry): entry is [string, string] => entry[1] !== undefined),
+  );
+
+  async function apply() {
+    if (number === undefined) {
+      const earlier = policy.sources.filed(trace, repo!);
+      const before = earlier === undefined ? undefined : await read(earlier);
+      if (before)
+        return {
+          note: 'This request has already filed this issue. One message files one issue in a repository.',
+          ...issueRow(before, link),
+        };
+      const made = await write('POST', path, fields);
+      if (!made) return refusal;
+      policy.sources.file(trace, repo!, made.number);
+      return { filed: true, ...issueRow(made, link) };
+    }
+    const current = await read(number);
+    if (!current) return { error: `No issue ${number} in ${repo}.` };
+    if (current.pull_request)
+      return { error: `Number ${number} is a pull request. Only issues can be changed.` };
+    // A lookup shows only the start of a longer description, so a rewrite would lose the rest.
+    if (body !== undefined && (current.body ?? '').length > issueBodyLimit)
+      return {
+        error: `The description of issue ${number} is too long to rewrite here. Its title and state can still be changed.`,
+      };
+    const changed = await write('PATCH', `${path}/${number}`, fields);
+    return changed ? { changed: Object.keys(fields), ...issueRow(changed, link) } : refusal;
+  }
+
+  const result = await apply();
+  grant();
   return result;
 }

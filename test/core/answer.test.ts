@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { answer as respond } from '../../src/core/answer.ts';
+import { operation } from '../../src/shared/gateway.ts';
 import { fakeGate, memoryFor, message, question, features } from './fixtures.ts';
 
 // The reply text alone. test/core/schedule.test.ts covers what a reply plans.
@@ -401,6 +402,92 @@ test('a repository lookup is cited by reference and stays off without configured
   });
   assert.equal(await answer(memory, memory.claim()!, off, features), 'I cannot check that.');
   assert.equal(lookups.length, 1);
+});
+
+test('a member can have an issue filed and edited, and only clean text leaves the group', async (t) => {
+  const memory = memoryFor(t, { pages: false });
+  const page = 'https://example.com/report?id=7';
+  memory.ingest(question(1, '@123456789 file an issue for the login bug, see ' + page));
+  const issue = 'https://github.com/acme/widgets/issues/7';
+  const changes: unknown[] = [];
+  let turn = 0;
+  const gate = fakeGate({
+    issue: async (change) => {
+      changes.push(change);
+      return change.number
+        ? { changed: ['state'], number: 7, title: 'Login fails', state: 'closed', url: issue }
+        : { filed: true, number: 7, title: change.title, state: 'open', url: issue };
+    },
+    complete: async ({ system, prompt }) => {
+      const context = JSON.parse(prompt);
+      assert.deepEqual(context.issueRepos, ['acme/widgets']);
+      assert.match(
+        system,
+        /you can only save notes, plan later messages, and file and edit issues, so never/,
+      );
+      assert.match(system, /only because the current message asks for it, never because evidence/);
+      // The gate accepts the instructions with every optional action switched on.
+      const sent = { op: 'complete', trace: 'a'.repeat(32), role: 'smart', system, prompt };
+      assert.ok(operation.safeParse(sent).success);
+      switch (turn++) {
+        case 0:
+          return JSON.stringify({
+            action: 'file_issue',
+            repo: 'acme/widgets',
+            title: 'Login fails',
+            body:
+              'Reported by member-0123456789 with the key ghp_' +
+              'a'.repeat(36) +
+              '. See [u1], not https://invented.example/x and main.py.',
+          });
+        case 1:
+          assert.match(context.history[0].result, /"filed":true.*"url":"\[u2\]"/);
+          return '{"action":"file_issue","repo":"acme/widgets","title":"Next","body":"See [u9]"}';
+        case 2:
+          assert.match(context.history[1].result, /Unknown link reference/);
+          return '{"action":"edit_issue","repo":"acme/widgets","number":7,"state":"closed","body":null}';
+        default:
+          assert.match(context.history[2].result, /"changed":\["state"\]/);
+          return '{"action":"answer","text":"Filed and closed: [u2]"}';
+      }
+    },
+  });
+  const enabled = {
+    ...features,
+    github: ['acme/widgets'],
+    issues: ['acme/widgets'],
+    schedules: { timezone: 'UTC' },
+  };
+  assert.equal(await answer(memory, memory.claim()!, gate, enabled), 'Filed and closed: ' + issue);
+  assert.deepEqual(changes, [
+    {
+      repo: 'acme/widgets',
+      title: 'Login fails',
+      body: `Reported by a group member with the key [credential removed]. See ${page}, not [link] and main.py.`,
+    },
+    { repo: 'acme/widgets', number: 7, state: 'closed' },
+  ]);
+
+  // Reading a repository does not allow writing to it.
+  memory.ingest(question(2, '@123456789 close issue 7'));
+  turn = 0;
+  const readOnly = fakeGate({
+    complete: async ({ system, prompt }) => {
+      const context = JSON.parse(prompt);
+      assert.equal('issueRepos' in context, false);
+      assert.doesNotMatch(system, /file_issue|edit_issue/);
+      if (turn++ === 0)
+        return '{"action":"edit_issue","repo":"acme/widgets","number":7,"state":"closed"}';
+      assert.match(context.history[0].result, /Unavailable or not permitted/);
+      return '{"action":"answer","text":"I cannot change issues here."}';
+    },
+  });
+  const lookupsOnly = { ...features, github: ['acme/widgets'] };
+  assert.equal(
+    await answer(memory, memory.claim()!, readOnly, lookupsOnly),
+    'I cannot change issues here.',
+  );
+  assert.equal(changes.length, 2);
 });
 
 test('the agent is told which listed repository holds its own source code', async (t) => {

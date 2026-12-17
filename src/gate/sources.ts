@@ -25,6 +25,8 @@ export class Sources {
     CREATE TABLE IF NOT EXISTS grants (source TEXT,url TEXT,historical INTEGER NOT NULL,PRIMARY KEY(source,url)) STRICT;
     CREATE INDEX IF NOT EXISTS by_url ON grants(url);
     CREATE TABLE IF NOT EXISTS searches(time INTEGER NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS issue_changes(time INTEGER NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS filed(trace TEXT,repo TEXT,number INTEGER NOT NULL,time INTEGER NOT NULL,PRIMARY KEY(trace,repo)) STRICT;
    `);
       // Older ledgers did not distinguish imports from live posts. Deny reads
       // of ambiguous member grants when historical fetching is off.
@@ -121,6 +123,27 @@ export class Sources {
     if (Number(this.#db.prepare('SELECT count(*) AS n FROM searches').get()?.n) >= 5)
       throw new Denied('rate limited');
     this.#db.prepare('INSERT INTO searches VALUES(?)').run(now);
+  }
+  // Ten issues filed or edited an hour, whoever asks.
+  takeIssueChange(now = Date.now()) {
+    this.#db.prepare('DELETE FROM issue_changes WHERE time<=?').run(now - 3600_000);
+    if (Number(this.#db.prepare('SELECT count(*) AS n FROM issue_changes').get()?.n) >= 10)
+      throw new Denied('rate limited');
+    this.#db.prepare('INSERT INTO issue_changes VALUES(?)').run(now);
+  }
+  // A request files one issue in a repository. A job that runs again after a
+  // failure has the same trace, so it finds that issue and does not file another.
+  filed(trace: string, repo: string): number | undefined {
+    const row = this.#db
+      .prepare('SELECT number FROM filed WHERE trace=? AND repo=?')
+      .get(trace, repo.toLowerCase());
+    return row && Number(row.number);
+  }
+  file(trace: string, repo: string, number: number, now = Date.now()) {
+    this.#db.prepare('DELETE FROM filed WHERE time<=?').run(now - 30 * 86_400_000);
+    this.#db
+      .prepare('INSERT OR REPLACE INTO filed VALUES(?,?,?,?)')
+      .run(trace, repo.toLowerCase(), number, now);
   }
   close() {
     this.#db.close();

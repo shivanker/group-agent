@@ -69,7 +69,7 @@ export async function publicIp(url: URL, lookup: Resolve = resolve) {
 
 export type Outbound = {
   url: URL;
-  method: 'GET' | 'POST' | 'DELETE';
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   headers?: Record<string, string>;
   body?: Buffer;
   timeoutMs?: number;

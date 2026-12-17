@@ -53,6 +53,7 @@ These pairing instructions use the default Baileys transport. For an existing GO
 | `SCHEDULES`                           | `false`                  | Let members ask the agent to post later. See [scheduled tasks](#scheduled-tasks).                                                                                           |
 | `TIMEZONE`                            | `UTC`                    | The IANA time zone, such as `Europe/Berlin`, in which the agent reads and states scheduled times.                                                                           |
 | `GITHUB_REPOS`                        | blank                    | Let an answer read these repositories. See [GitHub lookups](#github-lookups).                                                                                               |
+| `GITHUB_ISSUE_REPOS`                  | blank                    | Let members have issues filed and edited in these repositories, which `GITHUB_REPOS` must also list. See [GitHub issues](#github-issues).                                   |
 
 To use just Anthropic, set both providers to `anthropic` and turn both OpenAI-only operations off. Use provider-side spending limits. In particular, a large import can generate one embedding per message, a smart consolidation every 20 originals and optional reads for every approved link. Disconnects or crashes can repeat billed calls. An answer embeds its question once and makes up to five smart-model calls, eight with GitHub lookups. Each call carries everything looked up so far, so a question about a long period costs more than one about today.
 
@@ -125,7 +126,7 @@ This lowers the chance that a shared password ends up in search, notes or an ans
 
 ## GitHub lookups
 
-Optional. An answer to a tagged question can then read the listed repositories: an overview with the latest commits and CI runs, issues, pull requests, commits, branches and files. It finds a file by its path, because GitHub offers no reliable content search for private repositories. The agent cannot write to GitHub.
+Optional. An answer to a tagged question can then read the listed repositories: an overview with the latest commits and CI runs, issues, pull requests, commits, branches and files. It finds a file by its path, because GitHub offers no reliable content search for private repositories. The agent cannot write to GitHub unless you also allow [GitHub issues](#github-issues).
 
 1. Create a token that can read the repositories. If its account owns them, use a fine-grained token limited to those repositories with read-only Contents, Issues, Pull requests and Actions. A collaborator on another account's repository needs a classic token with the `repo` scope, which GitHub cannot narrow. Read [what the gate enforces](../SECURITY.md#what-the-gate-enforces) first.
 2. Put the token alone on one line in `secrets/live/github`. On an older checkout, run `./agent setup` to create the empty file.
@@ -135,6 +136,22 @@ Optional. An answer to a tagged question can then read the listed repositories: 
 Every group member can ask for anything the token can read in those repositories, and the answer model receives it. Each request appears in the viewer under the provider `github`. Clear `GITHUB_REPOS` and restart to switch lookups off.
 
 To let the agent explain itself, list this project's repository, `shivanker/group-agent`. The agent is told that the repository holds its own source code. Asked what it can do, how it works or why it did something, it reads the README, this guide or the code before it answers. It reads the default branch, which can be newer than the checkout you run. The repository is public, so any GitHub token can read it.
+
+## GitHub issues
+
+Optional. A member can then tag the agent to file an issue, such as “file an issue for the login bug Asha described”, or to change one: “close issue 12”, “retitle issue 12” or “add today's steps to issue 12”. The agent replies with the issue's link. It can change the title, the description and whether the issue is open. It cannot comment, label, assign or delete, and it cannot change a pull request. Read [what changes](../SECURITY.md#github-issues) first.
+
+1. Set up [GitHub lookups](#github-lookups) for the repositories.
+2. Let the token write issues there. On a fine-grained token, set Issues to read and write. A classic token with the `repo` scope can already write.
+3. Set `GITHUB_ISSUE_REPOS` in `.env.live` to the repositories that accept issues, separated by commas, such as `GITHUB_ISSUE_REPOS=acme/widgets`. Each must also be in `GITHUB_REPOS`. On an older checkout, add the line.
+4. Run `./agent doctor`, then `./agent restart` to recreate the gate and core.
+
+- An issue is filed or changed at once, under the token's account, with no draft and no confirmation. Ask the agent to edit or close it when it got something wrong.
+- **What the agent writes there leaves the group.** Everyone who can see the repository can read it, and for a public repository that is anyone. Every member who can tag the agent can have any issue in these repositories rewritten or closed. GitHub keeps the earlier versions of a description.
+- One message files one issue in a repository, and the agent makes at most ten changes an hour. A title holds 200 characters and a description 3,000. The agent cannot rewrite a description that is already longer than that, because it could not read all of it first. It can still change that issue's title and state.
+- A scheduled task cannot file or change an issue.
+- Each change appears in the viewer under the operation `issue`, with the method `POST` for a new issue and `PATCH` for a change. Clear `GITHUB_ISSUE_REPOS` and restart to make the agent read-only again.
+- When the agent reports that GitHub refused, the token may not write issues in that repository, or the repository has issues switched off.
 
 ## Scheduled tasks
 

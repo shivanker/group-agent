@@ -3,7 +3,7 @@ import { importSpool } from '../core/media/spool.ts';
 import { coreServer } from '../core/server.ts';
 import { runWorkers } from '../core/worker.ts';
 import { remoteGate } from '../shared/gateway.ts';
-import { parseRepos } from '../shared/github.ts';
+import { parseIssueRepos, parseRepos } from '../shared/github.ts';
 import { validZone } from '../shared/schedule.ts';
 import { operatorToken } from '../shared/operator.ts';
 import { nativeVideoLimit, resolvePresets } from '../shared/presets.ts';
@@ -16,12 +16,14 @@ run(async () => {
   const directTagsOnly = flag('DIRECT_TAGS_ONLY');
   const timezone = process.env.TIMEZONE || 'UTC';
   if (!validZone(timezone)) throw new Error('Invalid time zone');
+  const github = demo ? [] : parseRepos(process.env.GITHUB_REPOS);
   const features = {
     embeddings: !directTagsOnly && config.embedding !== null,
     transcription: config.transcription !== null,
     pages: !directTagsOnly && flag('READ_PAGES'),
     webSearch: !directTagsOnly && flag('WEB_SEARCH'),
-    github: demo ? [] : parseRepos(process.env.GITHUB_REPOS),
+    github,
+    issues: parseIssueRepos(demo ? '' : process.env.GITHUB_ISSUE_REPOS, github),
     // A planned run reads the group again when nobody tagged, which direct tags only rules out.
     schedules: !directTagsOnly && flag('SCHEDULES') ? { timezone } : undefined,
     nativeVideoMaxBytes: nativeVideoLimit(config),
@@ -72,6 +74,7 @@ run(async () => {
       ? 'Group memory ready. Only live direct tags can receive replies.'
       : 'Group memory ready. Live direct tags receive replies, and so can a reply to the agent.',
     features.schedules ? 'Members can plan later messages, with times in ' + timezone + '.' : '',
+    features.issues.length ? 'Members can have GitHub issues filed and edited.' : '',
   );
   await workers;
 });

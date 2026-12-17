@@ -11,6 +11,7 @@ type Operation =
   | 'page'
   | 'search'
   | 'github'
+  | 'issue'
   | 'reply-link'
   | 'tunnel'
   | 'rpc';
@@ -18,7 +19,7 @@ type Attempt = {
   trace: string;
   component?: AuditEntry['component'];
   operation: Operation;
-  method: 'GET' | 'POST' | 'DELETE' | 'CONNECT' | 'CHECK';
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE' | 'CONNECT' | 'CHECK';
   provider?: 'openai' | 'anthropic' | 'parallel' | 'github' | 'whatsapp' | 'offline';
   model?: string;
   url?: URL;
@@ -38,6 +39,7 @@ type Reason =
   | 'provider disabled'
   | 'github disabled'
   | 'repository not configured'
+  | 'issues not enabled'
   | 'invalid search terms'
   | 'too many redirects'
   | 'unsupported input'

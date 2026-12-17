@@ -32,6 +32,7 @@ x-settings: &settings
   WEB_SEARCH: '${WEB_SEARCH:-false}'
   FETCH_IMPORTED_LINKS: '${FETCH_IMPORTED_LINKS:-false}'
   GITHUB_REPOS: ${GITHUB_REPOS:-}
+  GITHUB_ISSUE_REPOS: ${GITHUB_ISSUE_REPOS:-}
 
 x-health: &health
   interval: 20s

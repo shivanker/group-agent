@@ -140,19 +140,27 @@ export function readiness(mode: Mode, config: Record<string, string>): string[] 
   for (const key of ['SMART_MODEL', 'QUICK_MODEL', 'TRANSCRIPTION_MODEL', 'EMBEDDING_MODEL'])
     if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(get(key)))
       add(`${key} in ${file} must be a model ID of letters, digits, dots, underscores and dashes.`);
-  // Mirrors parseRepos in src/shared/github.ts, which needs installed dependencies.
-  const repos = (config.GITHUB_REPOS ?? '')
-    .split(',')
-    .map((name) => name.trim())
-    .filter(Boolean);
-  if (
-    repos.length > 8 ||
-    repos.some(
-      (name) => !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/.test(name),
-    )
-  )
+  // Mirrors parseRepos and parseIssueRepos in src/shared/github.ts, which need installed dependencies.
+  const list = (key: string) =>
+    (config[key] ?? '')
+      .split(',')
+      .map((name) => name.trim())
+      .filter(Boolean);
+  const named = (names: string[]) =>
+    names.length <= 8 &&
+    names.every((name) =>
+      /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/.test(name),
+    );
+  const repos = list('GITHUB_REPOS');
+  if (!named(repos))
     add(
       `GITHUB_REPOS in ${file} must be blank or up to eight owner/name repositories separated by commas.`,
+    );
+  const readable = new Set(repos.map((name) => name.toLowerCase()));
+  const writable = list('GITHUB_ISSUE_REPOS');
+  if (!named(writable) || !writable.every((name) => readable.has(name.toLowerCase())))
+    add(
+      `GITHUB_ISSUE_REPOS in ${file} must be blank or name repositories that GITHUB_REPOS lists, separated by commas.`,
     );
   const days = get('AUDIT_DAYS');
   if (!/^\d+$/.test(days) || +days < 1 || +days > 3650)
