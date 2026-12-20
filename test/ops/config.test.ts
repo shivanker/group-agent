@@ -64,7 +64,7 @@ function fixture(t: TestContext, mode: Mode) {
     'operator',
   ])
     write(name, randomBytes(32).toString('hex') + '\n');
-  for (const name of ['openai', 'anthropic', 'github']) write(name, '');
+  for (const name of ['openai', 'anthropic', 'github', 'tool-permit']) write(name, '');
   return { env, write, check: () => readiness(mode, readConfig(mode)) };
 }
 
@@ -159,6 +159,19 @@ test('live readiness requires a group and the keys the gate needs', { skip }, (t
     ]);
   }
   env({ ...live, GITHUB_REPOS: 'acme/widgets,acme/tools', GITHUB_ISSUE_REPOS: 'Acme/Tools' });
+  assert.deepEqual(check(), []);
+  for (const url of ['http://permit.example.com/mcp/home', 'https://permit.example.com/']) {
+    env({ ...live, TOOL_PERMIT_URL: url });
+    assert.match(check()[0]!, /^TOOL_PERMIT_URL in \.env\.live must be blank or one address/);
+  }
+  env({ ...live, TOOL_PERMIT_URL: 'https://permit.example.com/mcp/home' });
+  const needsKey = [
+    'Put the agent key from tool-permit, which starts with tpk_, alone on one line in secrets/live/tool-permit, or clear TOOL_PERMIT_URL in .env.live.',
+  ];
+  assert.deepEqual(check(), needsKey);
+  write('tool-permit', secret);
+  assert.deepEqual(check(), needsKey);
+  write('tool-permit', 'tpk_' + 'k'.repeat(43) + '\n');
   assert.deepEqual(check(), []);
 });
 

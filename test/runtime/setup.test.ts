@@ -80,7 +80,7 @@ test('demo and live setup isolate identities, state and service credentials', { 
       assert.equal(credentials.has(value), false);
       credentials.add(value);
     }
-    for (const provider of ['openai', 'anthropic', 'github'])
+    for (const provider of ['openai', 'anthropic', 'github', 'tool-permit'])
       assert.equal(read('secrets/' + mode + '/' + provider), '');
   }
 });

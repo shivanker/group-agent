@@ -26,6 +26,7 @@ const probe = `
   assert.equal(existsSync('/run/secrets/openai'),role==='gate');
   assert.equal(existsSync('/run/secrets/anthropic'),role==='gate');
   assert.equal(existsSync('/run/secrets/github'),role==='gate');
+  assert.equal(existsSync('/run/secrets/tool-permit'),role==='gate');
   assert.equal(existsSync('/run/secrets/members'),role==='core');
   assert.equal(existsSync('/run/secrets/operator'),role==='core');
   assert.equal(existsSync('/app/node_modules/baileys'),role==='baileys');

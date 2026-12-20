@@ -162,6 +162,15 @@ export function readiness(mode: Mode, config: Record<string, string>): string[] 
     add(
       `GITHUB_ISSUE_REPOS in ${file} must be blank or name repositories that GITHUB_REPOS lists, separated by commas.`,
     );
+  // Mirrors parsePermitUrl and permitKey in src/shared/permit.ts.
+  const permit = config.TOOL_PERMIT_URL ?? '';
+  if (
+    permit &&
+    !/^https:\/\/[a-z0-9][a-z0-9.-]*\.[a-z]{2,}\/mcp\/[a-z][a-z0-9-]{0,31}$/.test(permit)
+  )
+    add(
+      `TOOL_PERMIT_URL in ${file} must be blank or one address such as https://permit.example.com/mcp/home.`,
+    );
   const days = get('AUDIT_DAYS');
   if (!/^\d+$/.test(days) || +days < 1 || +days > 3650)
     add(`Set AUDIT_DAYS in ${file} to a whole number of days from 1 to 3650.`);
@@ -207,14 +216,19 @@ export function readiness(mode: Mode, config: Record<string, string>): string[] 
             : undefined),
       );
     }
+    const missing: Record<string, (path: string) => string | false> = {
+      github: (path) =>
+        repos.length > 0 &&
+        !read(path) &&
+        `Put a GitHub token that can read the GITHUB_REPOS repositories alone on one line in ${path}, or clear GITHUB_REPOS in ${file}.`,
+      'tool-permit': (path) =>
+        !!permit &&
+        !/^tpk_[A-Za-z0-9_-]{43}$/.test(read(path)) &&
+        `Put the agent key from tool-permit, which starts with tpk_, alone on one line in ${path}, or clear TOOL_PERMIT_URL in ${file}.`,
+    };
     for (const name of optionalKeys) {
       const path = `secrets/${mode}/${name}`;
-      add(
-        checkPrivate(path, 'file') ??
-          (mode === 'live' && repos.length && !read(path)
-            ? `Put a GitHub token that can read the GITHUB_REPOS repositories alone on one line in ${path}, or clear GITHUB_REPOS in ${file}.`
-            : undefined),
-      );
+      add(checkPrivate(path, 'file') ?? ((mode === 'live' && missing[name]?.(path)) || undefined));
     }
   }
   return issues;

@@ -115,6 +115,9 @@ async function drain(memory: Memory, expectedEmbeds: number, expectedBatches: nu
       search: unexpected,
       github: unexpected,
       issue: unexpected,
+      apiConnections: unexpected,
+      api: unexpected,
+      checkApi: unexpected,
       transcribe: unexpected,
       embed: async (text) => {
         embeds++;

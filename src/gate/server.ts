@@ -6,11 +6,13 @@ import { RpcError, rpcServer } from '../shared/rpc.ts';
 import { Denied } from './audit.ts';
 import { changeIssue, github, type GithubPolicy } from './github.ts';
 import { checkReply, readPage, type WebPolicy } from './pages.ts';
+import { apiConnections, checkApi, requestApi, type PermitPolicy } from './permit.ts';
 import { searchWeb } from './search.ts';
 import { attachTunnel } from './tunnel.ts';
 
 export type GateConfig = WebPolicy & {
   github?: GithubPolicy['github'];
+  permit?: PermitPolicy['permit'];
   models: (trace: string) => ModelClient;
   coreToken: string;
   adapterToken: string;
@@ -39,6 +41,16 @@ async function execute(config: GateConfig, args: z.infer<typeof operation>) {
     case 'issue': {
       const { op: _op, trace, ...change } = args;
       return changeIssue(config, trace, change);
+    }
+    case 'api-list':
+      return apiConnections(config, args.trace);
+    case 'api': {
+      const { op: _op, trace, ...request } = args;
+      return requestApi(config, trace, request);
+    }
+    case 'api-check': {
+      const { op: _op, trace, ...check } = args;
+      return checkApi(config, trace, check);
     }
     case 'complete':
       return models.complete({

@@ -134,6 +134,10 @@ test('the gate records preflight denials with their trace once, without the requ
   await assert.rejects(gate.embed('CANARY'), { status: 403 });
   await assert.rejects(gate.read('https://example.com/CANARY'), { status: 403 });
   await assert.rejects(gate.issue({ repo: 'acme/widgets', title: 'CANARY' }), { status: 403 });
+  const request = { connection: 'code', method: 'GET', path: '/CANARY' } as const;
+  await assert.rejects(gate.api(request), { status: 403 });
+  await assert.rejects(gate.checkApi({ id: 'CANARY', ...request }), { status: 403 });
+  await assert.rejects(gate.apiConnections(), { status: 403 });
   const rows = reader.prepare('SELECT * FROM audit ORDER BY id').all();
   assert.deepEqual(
     rows.map((r) => [r.operation, r.reason]),
@@ -142,6 +146,9 @@ test('the gate records preflight denials with their trace once, without the requ
       ['embed', 'provider disabled'],
       ['page', 'page reading disabled'],
       ['issue', 'github disabled'],
+      ['api', 'tool-permit disabled'],
+      ['api-check', 'tool-permit disabled'],
+      ['api-list', 'tool-permit disabled'],
     ],
   );
   assert.ok(rows.every((r) => r.trace === trace && r.decision === 'blocked'));

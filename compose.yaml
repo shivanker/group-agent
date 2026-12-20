@@ -33,6 +33,7 @@ x-settings: &settings
   FETCH_IMPORTED_LINKS: '${FETCH_IMPORTED_LINKS:-false}'
   GITHUB_REPOS: ${GITHUB_REPOS:-}
   GITHUB_ISSUE_REPOS: ${GITHUB_ISSUE_REPOS:-}
+  TOOL_PERMIT_URL: ${TOOL_PERMIT_URL:-}
 
 x-health: &health
   interval: 20s
@@ -50,7 +51,7 @@ services:
     environment:
       <<: *settings
       AUDIT_DAYS: '${AUDIT_DAYS:-30}'
-    secrets: [gate-core, gate-adapter, import, openai, anthropic, github]
+    secrets: [gate-core, gate-adapter, import, openai, anthropic, github, tool-permit]
     volumes:
       - ./data/${MODE:-demo}/gate:/state
       - ./data/${MODE:-demo}/audit:/audit
@@ -116,6 +117,7 @@ services:
     environment:
       <<: *identity
       SCHEDULES: '${SCHEDULES:-false}'
+      TOOL_PERMIT_URL: ${TOOL_PERMIT_URL:-}
     secrets: [gate-adapter, core, adapter]
     volumes:
       - ./data/${MODE:-demo}/adapter:/state
@@ -183,3 +185,4 @@ secrets:
   openai: { file: './secrets/${MODE:-demo}/openai' }
   anthropic: { file: './secrets/${MODE:-demo}/anthropic' }
   github: { file: './secrets/${MODE:-demo}/github' }
+  tool-permit: { file: './secrets/${MODE:-demo}/tool-permit' }

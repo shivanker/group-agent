@@ -1,6 +1,16 @@
 import { z } from 'zod';
 import { githubRequest, issueChange, type GithubRequest, type IssueChange } from './github.ts';
 import type { ModelClient } from './models.ts';
+import {
+  apiAnswer,
+  apiCheck,
+  apiConnection,
+  apiRequest,
+  type ApiAnswer,
+  type ApiCheck,
+  type ApiConnection,
+  type ApiRequest,
+} from './permit.ts';
 import { callLocal, type Endpoint } from './rpc.ts';
 import { resultSchema, type SearchResult } from './search.ts';
 
@@ -48,6 +58,9 @@ export const operation = z.discriminatedUnion('op', [
   }),
   z.strictObject({ op: z.literal('github'), trace: traceId, ...githubRequest.shape }),
   z.strictObject({ op: z.literal('issue'), trace: traceId, ...issueChange.shape }),
+  z.strictObject({ op: z.literal('api-list'), trace: traceId }),
+  z.strictObject({ op: z.literal('api'), trace: traceId, ...apiRequest.shape }),
+  z.strictObject({ op: z.literal('api-check'), trace: traceId, ...apiCheck.shape }),
 ]);
 
 export interface Gateway extends ModelClient {
@@ -56,6 +69,12 @@ export interface Gateway extends ModelClient {
   github(request: GithubRequest): Promise<unknown>;
   /** Files an issue, or changes one, where the operator allowed it. */
   issue(change: IssueChange): Promise<unknown>;
+  /** The services that tool-permit lets this agent ask for. */
+  apiConnections(): Promise<ApiConnection[]>;
+  /** Hands one request to tool-permit. A failure can leave it unknown whether it was sent. */
+  api(request: ApiRequest): Promise<ApiAnswer>;
+  /** The outcome of an earlier request, which is never sent again. */
+  checkApi(check: ApiCheck): Promise<ApiAnswer>;
 }
 
 export function remoteGate(endpoint: Endpoint, trace: string): Gateway {
@@ -82,5 +101,8 @@ export function remoteGate(endpoint: Endpoint, trace: string): Gateway {
     search: async (terms) => z.array(resultSchema).parse(await call({ op: 'search', terms })),
     github: (request) => call({ op: 'github', ...request }),
     issue: (change) => call({ op: 'issue', ...change }),
+    apiConnections: async () => z.array(apiConnection).parse(await call({ op: 'api-list' })),
+    api: async (request) => apiAnswer.parse(await call({ op: 'api', ...request })),
+    checkApi: async (check) => apiAnswer.parse(await call({ op: 'api-check', ...check })),
   };
 }

@@ -12,6 +12,9 @@ type Operation =
   | 'search'
   | 'github'
   | 'issue'
+  | 'api'
+  | 'api-check'
+  | 'api-list'
   | 'reply-link'
   | 'tunnel'
   | 'rpc';
@@ -19,11 +22,14 @@ type Attempt = {
   trace: string;
   component?: AuditEntry['component'];
   operation: Operation;
-  method: 'GET' | 'POST' | 'PATCH' | 'DELETE' | 'CONNECT' | 'CHECK';
-  provider?: 'openai' | 'anthropic' | 'parallel' | 'github' | 'whatsapp' | 'offline';
+  method: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'CONNECT' | 'CHECK';
+  provider?:
+    'openai' | 'anthropic' | 'parallel' | 'github' | 'tool-permit' | 'whatsapp' | 'offline';
   model?: string;
   url?: URL;
   source?: string;
+  /** What tool-permit is asked to call. "method" is then the method of that request. */
+  api?: { connection: string; path: string };
 };
 type Reason =
   | 'invalid operation'
@@ -40,6 +46,7 @@ type Reason =
   | 'github disabled'
   | 'repository not configured'
   | 'issues not enabled'
+  | 'tool-permit disabled'
   | 'invalid search terms'
   | 'too many redirects'
   | 'unsupported input'
@@ -60,6 +67,10 @@ function destination(attempt: Attempt) {
   // The path may itself contain a signed value, file ID, phone or chat title.
   if (!attempt.url) return 'local policy';
   if (attempt.operation === 'tunnel') return attempt.url.host + ':443';
+  // The query can hold a value that someone searched for. The path says what was asked.
+  const { api } = attempt;
+  if (api)
+    return `${attempt.url.host} → ${api.connection} ${api.path.split('?')[0]!.slice(0, 300)}`;
   return attempt.url.origin + '/…';
 }
 
