@@ -29,7 +29,9 @@ export function told({ status, text }: ApiAnswer) {
       note:
         (status === 'pending'
           ? 'This request has not run. It waits for the owner’s approval.'
-          : 'This request was approved and is on its way. Its result is not known yet.') +
+          : status === 'uncertain'
+            ? 'It is not certain yet whether this request was taken. If it was, it waits for the owner’s approval or is on its way.'
+            : 'This request was approved and is on its way. Its result is not known yet.') +
         ' Do not send it again and do not wait for it. Answer now: say in one line what you asked the owner to approve. The app posts the outcome later by itself.',
     };
   if (['sent', 'unknown', 'unresolved'].includes(status))

@@ -47,5 +47,8 @@ export const apiAnswer = z.object({
 });
 export type ApiAnswer = z.infer<typeof apiAnswer>;
 
-/** The states of a call that is not finished. Its answer is a receipt, never a result. */
-export const openStates = ['pending', 'approved', 'running', 'needs_confirmation'];
+/**
+ * The states of a call that is not finished. Its answer is a receipt, never a result. "uncertain"
+ * is tool-permit not knowing whether it stored the call: asking for the outcome settles that.
+ */
+export const openStates = ['pending', 'approved', 'running', 'needs_confirmation', 'uncertain'];
