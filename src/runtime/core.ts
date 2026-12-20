@@ -4,6 +4,7 @@ import { coreServer } from '../core/server.ts';
 import { runWorkers } from '../core/worker.ts';
 import { remoteGate } from '../shared/gateway.ts';
 import { parseIssueRepos, parseRepos } from '../shared/github.ts';
+import { parsePermitUrl } from '../shared/permit.ts';
 import { validZone } from '../shared/schedule.ts';
 import { operatorToken } from '../shared/operator.ts';
 import { nativeVideoLimit, resolvePresets } from '../shared/presets.ts';
@@ -26,6 +27,8 @@ run(async () => {
     issues: parseIssueRepos(demo ? '' : process.env.GITHUB_ISSUE_REPOS, github),
     // A planned run reads the group again when nobody tagged, which direct tags only rules out.
     schedules: !directTagsOnly && flag('SCHEDULES') ? { timezone } : undefined,
+    // An outcome is posted when nobody tagged, and the gate holds the key. Only its switch is here.
+    api: !demo && !directTagsOnly && !!parsePermitUrl(process.env.TOOL_PERMIT_URL),
     nativeVideoMaxBytes: nativeVideoLimit(config),
   };
   const gate = endpoint('gate-core'),
@@ -75,6 +78,7 @@ run(async () => {
       : 'Group memory ready. Live direct tags receive replies, and so can a reply to the agent.',
     features.schedules ? 'Members can plan later messages, with times in ' + timezone + '.' : '',
     features.issues.length ? 'Members can have GitHub issues filed and edited.' : '',
+    features.api ? 'Members can ask for API requests through tool-permit.' : '',
   );
   await workers;
 });

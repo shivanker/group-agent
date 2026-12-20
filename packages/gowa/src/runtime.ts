@@ -18,7 +18,7 @@ type Options = Parameters<typeof gowaClient>[0] & {
   webhookPort: number;
   secret: string;
   mode: 'intake' | 'live';
-  /** Also post messages that members planned for later. Off by default. */
+  /** Also post messages that answer no tag, such as one a member planned. Off by default. */
   schedules?: boolean;
   dataDir: string;
   mediaDir: string;

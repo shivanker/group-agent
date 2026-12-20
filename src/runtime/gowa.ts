@@ -23,6 +23,7 @@ async function main() {
       GROUP_ID: z.string().regex(/^\d+(?:-\d+)?@g\.us$/),
       GOWA_MODE: z.enum(['intake', 'live']),
       SCHEDULES: z.enum(['true', 'false']).default('false'),
+      TOOL_PERMIT_URL: z.string().default(''),
       GOWA_SELF_JID: z.string().regex(/^\d+@s\.whatsapp\.net$/),
       GOWA_SELF_LID: z
         .string()
@@ -43,7 +44,8 @@ async function main() {
     webhookPort: env.GOWA_WEBHOOK_PORT,
     deviceId: env.GOWA_DEVICE_ID,
     mode: env.GOWA_MODE,
-    schedules: env.SCHEDULES === 'true',
+    // The outcome of an API request is posted the same way as a planned message.
+    schedules: env.SCHEDULES === 'true' || !!env.TOOL_PERMIT_URL,
     groupId: env.GROUP_ID,
     self: env.GOWA_SELF_JID,
     lid: env.GOWA_SELF_LID || undefined,

@@ -6,6 +6,10 @@ export function clip(text: string, limit: number) {
   return text.length <= limit ? text : text.slice(0, limit - 1) + '…';
 }
 
+/** A link that someone typed out, and the label that stands for a member without a name. */
+export const written = /https?:\/\/[^\s<>"')\]]+/gi;
+export const memberLabel = /\bmember-[a-f0-9]{10}\b/gi;
+
 export function member(senderId: string) {
   return 'member-' + createHash('sha256').update(senderId).digest('hex').slice(0, 10);
 }

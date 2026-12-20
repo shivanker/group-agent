@@ -14,7 +14,8 @@ run(async () => {
     gateSocket: gate.socketPath,
     gateToken: gate.token,
     pairing,
-    schedules: flag('SCHEDULES'),
+    // The outcome of an API request is posted the same way as a planned message.
+    schedules: flag('SCHEDULES') || !!process.env.TOOL_PERMIT_URL,
     deliver: delivery(group, endpoint('core'), gate),
   });
   const server = adapterServer(baileys, adapter.token, gate);

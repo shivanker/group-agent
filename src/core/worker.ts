@@ -12,6 +12,7 @@ import {
   type Features,
   type Reply,
 } from './answer.ts';
+import { checkCalls } from './api.ts';
 import { consolidate } from './consolidate.ts';
 import { visibleText } from './evidence.ts';
 import { enrichAttachment, MediaError } from './media/index.ts';
@@ -32,13 +33,11 @@ export type WorkerOptions = {
   /** Media uploaded with a chat export. Live media comes from the adapter. */
   spool?: Spool;
 };
-// A scheduled run has its own trace, apart from the request and from every other run.
+const digest = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 32);
+// A post that answers no tag has its own trace, apart from the request and from every other post.
 export function traceFor(job: Job) {
-  const run = job.kind === 'scheduled' ? '/run/' + job.id : '';
-  return createHash('sha256')
-    .update(job.event.eventId + run)
-    .digest('hex')
-    .slice(0, 32);
+  const post = job.kind === 'scheduled' || job.kind === 'outcome';
+  return digest(job.event.eventId + (post ? '/run/' + job.id : ''));
 }
 
 async function work(options: WorkerOptions, job: Job, trace: string): Promise<Reply | void> {
@@ -108,16 +107,18 @@ async function work(options: WorkerOptions, job: Job, trace: string): Promise<Re
       await adapter.reply(job.event.replyHandle!, reply.text, trace);
       return reply;
     }
+    case 'outcome':
     case 'scheduled': {
-      const run = job.schedule;
-      // Switched off since this run was queued. It counts as done and posts nothing.
-      if (!run || !features.schedules || !adapter.post) return;
+      // Switched off since this was queued. It counts as done and posts nothing.
+      const enabled =
+        job.kind === 'outcome' ? job.apiCall && features.api : job.schedule && features.schedules;
+      if (!enabled || !adapter.post) return;
       let reply: Reply;
       try {
         reply = await answer(memory, job, gate, features);
       } catch (error) {
         if (retryable(error) && job.attempts < maxAttempts) throw error;
-        reply = unfinished(run);
+        reply = unfinished(job);
       }
       if (!memory.current(job)) return;
       // The adapter accepts a trace once, so a retry after an unknown outcome cannot post again.
@@ -170,9 +171,24 @@ export async function runWorkers(options: WorkerOptions, signal: AbortSignal) {
       await delay(5000, undefined, { signal }).catch(() => {});
     }
   }
+  // A waiting call is asked after again and again until it ends, also across a restart. On its own,
+  // because tool-permit holds each question. A stop does not wait for an answer.
+  async function outcomes() {
+    const stopped = new Promise((resolve) => signal.addEventListener('abort', resolve));
+    while (!signal.aborted) {
+      const check = checkCalls(
+        options.memory,
+        (call) => options.gate(digest(call.eventId)),
+        signal,
+      ).catch(() => console.warn('Could not check API requests'));
+      await Promise.race([check, stopped]);
+      await delay(5000, undefined, { signal }).catch(() => {});
+    }
+  }
   await Promise.all([
     run('reply'),
     run('background'),
     ...(options.features.schedules ? [clock()] : []),
+    ...(options.features.api ? [outcomes()] : []),
   ]);
 }

@@ -8,6 +8,17 @@ import {
   type ChatEvent,
 } from '../../shared/event.ts';
 import { postedUrls } from '../../shared/links.ts';
+import type { ApiAnswer, ApiRequest } from '../../shared/permit.ts';
+import {
+  answerCall,
+  dropCalls,
+  readCall,
+  readCalls,
+  readWaiting,
+  settleCall,
+  startCall,
+  type ApiCall,
+} from './calls.ts';
 import { projectNotes, saveNotes, type Note } from './notes.ts';
 import { jobSummary, retryFailed, type RetryRequest } from './operator.ts';
 import { MemoryReader, type Passage } from './reader.ts';
@@ -25,16 +36,18 @@ import { contextRetryMs, maxAttempts, openStore, transaction, type Options } fro
 export type { Passage, Scope } from './reader.ts';
 export type { DatedNote } from './notes.ts';
 export type { Note };
+export type { ApiCall } from './calls.ts';
 export type { NewSchedule, Schedule, ScheduleChanges } from './schedules.ts';
 
 export type Job = {
   id: number;
-  kind: 'attachment' | 'links' | 'embed' | 'reply' | 'consolidate' | 'scheduled';
-  /** For a scheduled run, the message that asked for it. */
+  kind: 'attachment' | 'links' | 'embed' | 'reply' | 'consolidate' | 'scheduled' | 'outcome';
+  /** For a scheduled run or the outcome of an API request, the message that asked for it. */
   event: ChatEvent;
   attachment?: Attachment;
   url?: string;
   schedule?: Schedule;
+  apiCall?: ApiCall;
   attempts: number;
   generation: number;
 };
@@ -71,7 +84,7 @@ export class Memory extends MemoryReader {
       .prepare(
         `INSERT OR IGNORE INTO observed(job,revision)
       SELECT id,? FROM jobs WHERE id=? AND status='running' AND attempts=? AND generation=?
-      AND kind IN ('reply','consolidate','scheduled')`,
+      AND kind IN ('reply','consolidate','scheduled','outcome')`,
       )
       .run(event.eventId, job.id, job.attempts, job.generation);
   }
@@ -258,6 +271,34 @@ export class Memory extends MemoryReader {
     return transaction(this.#db, () => queueDue(this.#db, now));
   }
 
+  /**
+   * Records an API request before it leaves. Returns nothing if this message already sent the
+   * same one, so that no retry of the job and no second thought of the model repeats it.
+   */
+  startCall(job: Job, request: ApiRequest, now = Date.now()): number | undefined {
+    return transaction(this.#db, () => startCall(this.#db, job.id, request, now));
+  }
+
+  /** Keeps what came back. A receipt makes it a waiting call. */
+  answerCall(id: number, answer: ApiAnswer): void {
+    answerCall(this.#db, id, answer);
+  }
+
+  /** The requests that earlier attempts at this job have sent. */
+  calls(job: Job): ApiCall[] {
+    return readCalls(this.#db, job.id);
+  }
+
+  /** The requests whose outcome is still to come, oldest first. */
+  waitingCalls(): ApiCall[] {
+    return readWaiting(this.#db);
+  }
+
+  /** Stores the outcome of a waiting call and queues the message that tells the group. */
+  settleCall(id: number, answer: ApiAnswer): void {
+    transaction(this.#db, () => settleCall(this.#db, id, answer));
+  }
+
   retryFailed(request: RetryRequest) {
     return retryFailed(this.#db, this.#options, request);
   }
@@ -270,7 +311,7 @@ export class Memory extends MemoryReader {
       const now = Date.now();
       const row = db
         .prepare(
-          `SELECT j.id,j.kind,j.attachment,j.url,j.schedule,j.attempts,j.generation,e.payload
+          `SELECT j.id,j.kind,j.attachment,j.url,j.schedule,j.api_call,j.attempts,j.generation,e.payload
         FROM jobs j JOIN active e ON j.source=e.id
         WHERE j.status='queued' AND j.ready<=?
           AND (?='all' OR (?='reply')=(j.kind='reply'))
@@ -281,6 +322,10 @@ export class Memory extends MemoryReader {
               AND x.kind IN ('links','attachment') AND x.status IN ('queued','running')))
           AND (j.kind!='embed' OR NOT EXISTS (
             SELECT 1 FROM jobs x WHERE x.source=j.source AND x.kind IN ('links','attachment')
+              AND x.status IN ('queued','running')))
+          -- The outcome follows the reply that announces the request, never the other way round.
+          AND (j.kind!='outcome' OR NOT EXISTS (
+            SELECT 1 FROM jobs x WHERE x.source=j.source AND x.kind='reply'
               AND x.status IN ('queued','running')))
         ORDER BY j.priority,j.id LIMIT 1`,
         )
@@ -296,6 +341,7 @@ export class Memory extends MemoryReader {
         generation: Number(row.generation),
         ...(typeof row.url === 'string' ? { url: row.url } : {}),
         ...(row.schedule === null ? {} : { schedule: readSchedule(db, Number(row.schedule)) }),
+        ...(row.api_call === null ? {} : { apiCall: readCall(db, Number(row.api_call)) }),
         ...(row.attachment === null
           ? {}
           : { attachment: event.attachments[Number(row.attachment)] }),
@@ -320,13 +366,15 @@ export class Memory extends MemoryReader {
       if (!this.current(job)) return;
       db.prepare("UPDATE jobs SET status='done',reason=NULL WHERE id=?").run(job.id);
       saveSchedules(db, job, changes);
+      dropCalls(db, job);
     });
   }
 
   fail(job: Job, reason: string, retry: boolean): void {
     if (!this.current(job)) return;
-    // A planned message waits out a longer outage, about 85 minutes, rather than get lost.
-    const again = retry && job.attempts < (job.kind === 'scheduled' ? 6 : maxAttempts);
+    // A message that answers no tag waits out a longer outage, about 85 minutes, rather than get lost.
+    const posted = job.kind === 'scheduled' || job.kind === 'outcome';
+    const again = retry && job.attempts < (posted ? 6 : maxAttempts);
     // Allow time for an offline service or a rate-limited background job to
     // recover. Keep the interactive model retry short while chat is online.
     const delay = job.kind === 'reply' && reason !== 'rpc_503' ? 1000 : 15_000;

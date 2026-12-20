@@ -5,9 +5,9 @@ export type Adapter = {
   prepareReply?(handle: string): Promise<void>;
   reply(handle: string, text: string, trace: string): Promise<void>;
   /**
-   * Posts a message that answers no tag, for a task a member planned. The transport accepts
-   * each trace once, limits how many an hour, and quotes the given message if it still has it.
-   * Absent unless the operator enabled planned tasks for the adapter.
+   * Posts a message that answers no tag: a task a member planned, or the outcome of an API
+   * request. The transport accepts each trace once, limits how many an hour, and quotes the
+   * given message if it still has it. Absent unless the operator enabled one of the two.
    */
   post?(text: string, trace: string, quotedId?: string): Promise<void>;
 };

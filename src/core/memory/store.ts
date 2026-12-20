@@ -139,6 +139,18 @@ export function openStore({
           runs INTEGER NOT NULL DEFAULT 0,
           status TEXT NOT NULL DEFAULT 'active'
         ) STRICT;
+
+        -- API requests handed to tool-permit for a member's message. A row is written before
+        -- its request leaves and goes once its outcome has been told.
+        CREATE TABLE IF NOT EXISTS api_calls (
+          id INTEGER PRIMARY KEY,
+          source INTEGER NOT NULL REFERENCES events(id),
+          request TEXT NOT NULL,
+          time INTEGER NOT NULL,
+          call TEXT,
+          status TEXT NOT NULL DEFAULT 'sent',
+          text TEXT NOT NULL DEFAULT ''
+        ) STRICT;
         CREATE INDEX IF NOT EXISTS due ON schedules(next) WHERE status='active';
         CREATE INDEX IF NOT EXISTS queue ON jobs(priority,id) WHERE status='queued';
         CREATE INDEX IF NOT EXISTS running ON jobs(kind) WHERE status='running';
@@ -169,6 +181,8 @@ export function openStore({
         db.exec('ALTER TABLE jobs ADD COLUMN generation INTEGER NOT NULL DEFAULT 0');
       if (!columns.some((row) => row.name === 'schedule'))
         db.exec('ALTER TABLE jobs ADD COLUMN schedule INTEGER REFERENCES schedules(id)');
+      if (!columns.some((row) => row.name === 'api_call'))
+        db.exec('ALTER TABLE jobs ADD COLUMN api_call INTEGER');
       // A switch to direct tags must not resume earlier background work.
       if (directTagsOnly)
         db.exec(`UPDATE jobs SET status='cancelled',reason='Direct tags only'
