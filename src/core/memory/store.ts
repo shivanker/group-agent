@@ -141,9 +141,10 @@ export function openStore({
         ) STRICT;
 
         -- API requests handed to tool-permit for a member's message. A row is written before
-        -- its request leaves and goes once its outcome has been told.
+        -- its request leaves and goes once its outcome has been told. A number is never given
+        -- twice, so a job that names a call that is gone cannot mean a newer one.
         CREATE TABLE IF NOT EXISTS api_calls (
-          id INTEGER PRIMARY KEY,
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
           source INTEGER NOT NULL REFERENCES events(id),
           request TEXT NOT NULL,
           time INTEGER NOT NULL,

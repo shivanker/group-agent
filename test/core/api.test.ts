@@ -210,7 +210,11 @@ test('each way a request can end is told to the model, and to the group without 
     ['expired', 'This call expired.', /expired without an approval\. It was not sent\.$/],
     ['failed', 'The connection was never made.', /failed\. It was not carried out\.$/],
     ['unknown', 'Do not retry.', /no known outcome\. Please check at the service/],
-    ['succeeded', 'HTTP 409', /was sent, but I couldn’t put its answer into words/],
+    [
+      'succeeded',
+      'HTTP 409',
+      /was sent and answered, but I couldn’t put the answer into words\. Check at the service/,
+    ],
     ['surprising', 'Something new.', /no known outcome/],
   ];
   for (const [status, text, fallback] of cases) {
@@ -231,6 +235,33 @@ test('each way a request can end is told to the model, and to the group without 
   }
   assert.equal(g.posts.length, cases.length);
   assert.equal(new Set(g.posts.map((post) => post.trace)).size, cases.length);
+});
+
+test('after a request that waits, the same answer sends no other', async (t) => {
+  const g = group(t);
+  g.answer = receipt;
+  await g.ask(
+    '@123456789 merge it and close the issue',
+    api(merge),
+    api({ method: 'PATCH', path: '/repos/acme/widgets/issues/7' }),
+    say('Asked.'),
+  );
+  assert.deepEqual(
+    g.requests.map((request) => request.method),
+    ['PUT'],
+  );
+  assert.match(g.results()[1].error, /already waits for the owner/);
+});
+
+test('when the model fails after a request left, the group hears of the request and is not told to ask again', async (t) => {
+  const g = group(t);
+  g.answer = { id, status: 'succeeded', text: 'HTTP 201\n\n{}' };
+  await g.ask('@123456789 merge it', api(merge), new RpcError(403));
+  assert.match(
+    g.replies.at(-1)!,
+    /^I couldn’t finish my answer\.\nThe code request PUT \/repos\/acme\/widgets\/pulls\/7\/merge was sent and answered/,
+  );
+  assert.doesNotMatch(g.replies.at(-1)!, /try again|ask again later/i);
 });
 
 test('after 25 minutes without an outcome the group hears that it is not known', async (t) => {

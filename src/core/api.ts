@@ -28,7 +28,7 @@ export function told({ status, text }: ApiAnswer) {
       waiting: true,
       note:
         (status === 'pending'
-          ? 'This request has not run. It waits for the owner’s approval.'
+          ? 'When last seen, this request had not run and waited for the owner’s approval.'
           : status === 'uncertain'
             ? 'It is not certain yet whether this request was taken. If it was, it waits for the owner’s approval or is on its way.'
             : 'This request was approved and is on its way. Its result is not known yet.') +

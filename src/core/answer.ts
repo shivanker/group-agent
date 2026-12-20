@@ -4,7 +4,7 @@ import { citationSnippet, replyUrls } from '../shared/links.ts';
 import type { Gateway } from '../shared/gateway.ts';
 import type { ModelClient } from '../shared/models.ts';
 import { githubRequest, issueChange, sourceRepo, type IssueChange } from '../shared/github.ts';
-import { apiRequest, type ApiRequest } from '../shared/permit.ts';
+import { apiRequest, openStates, type ApiRequest } from '../shared/permit.ts';
 import { localTime, nextRun, parseCron, parseTime, validZone } from '../shared/schedule.ts';
 import { searchTerms } from '../shared/search.ts';
 import { requestApi, shown as shownRequest, told } from './api.ts';
@@ -18,6 +18,7 @@ import {
   written,
 } from './evidence.ts';
 import type {
+  ApiCall,
   Job,
   Memory,
   NewSchedule,
@@ -377,25 +378,30 @@ function page<T, R>(items: T[], limit: number, show: (item: T) => R): [R[], T | 
 }
 
 const ends: Record<string, string> = {
-  succeeded: 'was sent, but I couldn’t put its answer into words. Please ask again.',
+  succeeded:
+    'was sent and answered, but I couldn’t put the answer into words. Check at the service before you ask for it again.',
   denied: 'was denied. It was not sent.',
   expired: 'expired without an approval. It was not sent.',
   failed: 'failed. It was not carried out.',
 };
+
+/** One request and what is known of it, in words that never invite sending it again. */
+export function requested(call: ApiCall): string {
+  const { connection, method, path } = call.request;
+  const asked = citationSnippet(clip(`${method} ${path.split('?')[0]}`, 200)) || method;
+  const end = openStates.includes(call.status)
+    ? 'waits for the owner’s approval or is on its way. I’ll post its outcome here.'
+    : (ends[call.status] ??
+      'has no known outcome. Please check at the service before you ask for it again.');
+  return `The ${connection} request ${asked} ${end}`;
+}
 
 /**
  * What to post when the model produced nothing. The outcome of an API request is still told, and
  * a single reminder still delivered. A repeating task waits for its next run.
  */
 export function unfinished({ schedule: run, apiCall: call }: Job): Reply {
-  if (call) {
-    const { connection, method, path } = call.request;
-    const asked = citationSnippet(clip(`${method} ${path.split('?')[0]}`, 200)) || method;
-    const end =
-      ends[call.status] ??
-      'has no known outcome. Please check at the service before you ask for it again.';
-    return { text: `The ${connection} request ${asked} ${end}` };
-  }
+  if (call) return { text: requested(call) };
   if (!run || run.cron) return { text: '' };
   const task = citationSnippet(clip(visibleText(run.task), 500));
   return { text: '⏰ ' + (task || 'A reminder that was planned for now is due.') };
@@ -744,6 +750,14 @@ export async function answer(
             request = outgoing(apiRequest.parse(Object.fromEntries(given)), evidence);
           } catch {
             data = { error: 'Unknown link reference. Use only supplied [u1] references.' };
+            break;
+          }
+          // Each request that waits holds this reply for up to 45 seconds. After one, answer.
+          if (memory.calls(job).some((call) => openStates.includes(call.status))) {
+            data = {
+              error:
+                'A request of this message already waits for the owner. Send no other now. Answer, and say what you asked the owner to approve.',
+            };
             break;
           }
           data = await requestApi(memory, job, gate, request);

@@ -7,6 +7,7 @@ import { RpcError } from '../shared/rpc.ts';
 import {
   answer,
   readInIsolation,
+  requested,
   unfinished,
   wantsReply,
   type Features,
@@ -99,7 +100,13 @@ async function work(options: WorkerOptions, job: Job, trace: string): Promise<Re
       } catch (error) {
         // Nobody asked by name, so a decision that cannot be made stays silent.
         if (!wanted || (retryable(error) && job.attempts < maxAttempts)) throw error;
-        reply = { text: 'I couldn’t reach a reliable answer. Please try again later.' };
+        // A request that left is named with what is known of it, so nobody asks for it twice.
+        const sent = memory.calls(job).map(requested);
+        reply = {
+          text: sent.length
+            ? ['I couldn’t finish my answer.', ...sent].join('\n')
+            : 'I couldn’t reach a reliable answer. Please try again later.',
+        };
       }
       // Never send an answer prepared against a stale revision. The adapter
       // also rechecks and durably spends the handle before submitting to chat.
