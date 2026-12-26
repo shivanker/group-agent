@@ -40,7 +40,7 @@ export const operation = z.discriminatedUnion('op', [
     trace: traceId,
     role: z.enum(['smart', 'quick']),
     prompt: z.string().max(200_000),
-    system: z.string().max(16_000),
+    system: z.string().max(40_000),
     files: z.array(file).max(8).optional(),
   }),
   z.strictObject({

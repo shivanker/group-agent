@@ -544,9 +544,12 @@ test('a saved persona preference is pinned for later answers, and an answer with
   memory.ingest(question(2, '@123456789 from now on, who owns the release?'));
   const gate = fakeGate({
     complete: async ({ prompt, system }) => {
-      // The saved preference reaches the model as a pinned note, and the prompt says what it is for.
+      // The saved preference reaches the model as a pinned note, and the prompt holds the defaults.
       assert.equal(JSON.parse(prompt).notes[0].text, 'sign off with a cheer');
-      assert.match(system, /shape your persona/);
+      assert.match(
+        system,
+        /Persona, in everything you write to the group:\n- You are part of this group/,
+      );
       return '{"action":"answer","text":"Nobody yet. Go team!"}';
     },
   });
