@@ -1,4 +1,13 @@
-/** How the agent talks. The persona holds everywhere, the other list where its answers are read. */
+import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { z } from 'zod';
+import { literal, privateDir, writePrivate } from './files.ts';
+
+/**
+ * How the agent talks. The persona holds everywhere. The other lists are named after the
+ * platform where its answers are read, and only the list of the current one is used.
+ * These texts start a new install and a reset. Members own what comes after.
+ */
 export const defaults = {
   persona: [
     'You are part of this group: a teammate who is also its supporter and motivator. Be warm, upbeat and a little playful, the way a good friend on the team texts.',
@@ -17,3 +26,195 @@ export const defaults = {
     'Give at most three links to GitHub, for the items that matter most.',
   ],
 };
+export type List = keyof typeof defaults;
+export const lists = Object.keys(defaults) as List[];
+
+export const maxPersona = 2500;
+export const maxPlatformWords = 200;
+
+const segments = new Intl.Segmenter(undefined, { granularity: 'word' });
+/** What counts against a list's cap: characters for the persona, words for a platform. */
+export function size(list: List, texts: string[]): number {
+  if (list === 'persona') return texts.join('').length;
+  // Not every language puts spaces between its words.
+  return [...segments.segment(texts.join(' '))].filter((part) => part.isWordLike).length;
+}
+const fits = (list: List, texts: string[]) =>
+  size(list, texts) <= (list === 'persona' ? maxPersona : maxPlatformWords);
+
+/** An entry that is in force. */
+export type Preference = { id: number; list: List; text: string };
+/** The member whose message started or ended an entry. The message itself can be gone. */
+export type Asker = { messageId: string; senderId: string; name?: string };
+/** Any entry there ever was. Nobody asked for a default. */
+export type PastPreference = Preference & {
+  from: number;
+  askedBy?: Asker;
+  until?: number;
+  endedBy?: Asker;
+  replacedBy?: number;
+};
+
+export const preferenceChange = z.strictObject({
+  list: z.enum(lists),
+  add: z
+    .string()
+    .transform((text) => text.trim().replace(/\s+/gu, ' '))
+    .pipe(z.string().min(1).max(500))
+    .nullish(),
+  drop: z.array(z.number().int().positive()).nullish(),
+  reset: z.boolean().nullish(),
+});
+export type PreferenceChange = z.infer<typeof preferenceChange>;
+
+/** Says in words why the changes cannot be made as a whole, or nothing when they can. */
+export function refusal(current: Preference[], changes: PreferenceChange[]): string | undefined {
+  let next: { id?: number; list: List; text: string }[] = current;
+  for (const { list, add, drop, reset } of changes) {
+    if (reset ? add || drop?.length : !add && !drop?.length)
+      return 'Nothing was saved. Each preference change needs "add", "drop" or both, or "reset" alone.';
+    const unknown = drop?.find(
+      (id) => !next.some((entry) => entry.id === id && entry.list === list),
+    );
+    if (unknown !== undefined)
+      return `Nothing was saved. "${list}" has no current entry ${unknown}.`;
+    next = next.filter((entry) => entry.list !== list || !(reset || drop?.includes(entry.id!)));
+    if (reset) next = [...next, ...defaults[list].map((text) => ({ list, text }))];
+    if (add) next = [...next, { list, text: add }];
+  }
+  for (const list of new Set(changes.map((change) => change.list))) {
+    const texts = next.filter((entry) => entry.list === list).map((entry) => entry.text);
+    if (!fits(list, texts))
+      return `Nothing was saved. "${list}" would hold ${size(list, texts)} of ${
+        list === 'persona' ? maxPersona + ' characters' : maxPlatformWords + ' words'
+      }. Answer again and make room in the same answer: merge entries into a shorter one or drop some.`;
+  }
+}
+
+export function readPreferences(db: DatabaseSync): Preference[] {
+  return db
+    .prepare('SELECT id,list,text FROM preferences WHERE ended IS NULL ORDER BY id')
+    .all()
+    .map(({ id, list, text }) => ({ id: Number(id), list: list as List, text: String(text) }));
+}
+
+/** Every entry of a list, newest first. */
+export function readPastPreferences(db: DatabaseSync, list: List): PastPreference[] {
+  const asker = db.prepare(
+    `SELECT e.message_id AS messageId,json_extract(e.payload,'$.senderId') AS senderId,m.name
+     FROM events e LEFT JOIN members m ON m.sender=json_extract(e.payload,'$.senderId')
+     WHERE e.id=?`,
+  );
+  const who = (id: unknown): Asker | undefined => {
+    const row = id === null ? undefined : asker.get(Number(id));
+    return (
+      row && {
+        messageId: String(row.messageId),
+        senderId: String(row.senderId),
+        ...(row.name === null ? {} : { name: String(row.name) }),
+      }
+    );
+  };
+  return db
+    .prepare('SELECT * FROM preferences WHERE list=? ORDER BY id DESC')
+    .all(list)
+    .map((row) => ({
+      id: Number(row.id),
+      list,
+      text: String(row.text),
+      from: Number(row.started),
+      askedBy: who(row.source),
+      until: row.ended === null ? undefined : Number(row.ended),
+      endedBy: who(row.ended_by),
+      replacedBy: row.replaced_by === null ? undefined : Number(row.replaced_by),
+    }));
+}
+
+const insert = 'INSERT INTO preferences(list,text,source,started) VALUES(?,?,?,?)';
+
+// Run inside the transaction that finishes the job. "refusal" has checked the changes against
+// the same entries, because only the one job that answers a member changes them.
+export function savePreferences(
+  db: DatabaseSync,
+  job: { id: number },
+  changes: PreferenceChange[],
+  now: number,
+): void {
+  if (!changes.length) return;
+  const source = Number(db.prepare('SELECT source FROM jobs WHERE id=?').get(job.id)!.source);
+  const end = db.prepare(
+    `UPDATE preferences SET ended=?,ended_by=?,replaced_by=?
+     WHERE ended IS NULL AND list=? AND id IN (SELECT value FROM json_each(?))`,
+  );
+  for (const { list, add, drop, reset } of changes) {
+    const old = reset ? readPreferences(db).map((entry) => entry.id) : (drop ?? []);
+    const added = add
+      ? Number(db.prepare(insert).run(list, add, source, now).lastInsertRowid)
+      : null;
+    end.run(now, source, added, list, JSON.stringify(old));
+    if (reset) for (const text of defaults[list]) db.prepare(insert).run(list, text, null, now);
+  }
+}
+
+/** Gives each list that never had an entry its defaults. A list that members emptied stays so. */
+export function seedPreferences(db: DatabaseSync, now: number): void {
+  for (const list of lists) {
+    if (db.prepare('SELECT 1 FROM preferences WHERE list=? LIMIT 1').get(list)) continue;
+    for (const text of defaults[list]) db.prepare(insert).run(list, text, null, now);
+  }
+}
+
+/**
+ * Turns the notes of the former "instructions" category into persona entries that record the
+ * message each note cites. If they do not all fit, the oldest go straight to the history.
+ */
+export function adoptInstructions(db: DatabaseSync): void {
+  const rows = db
+    .prepare(
+      `SELECT n.title,n.text,n.status,max(e.id) AS source,e.timestamp FROM notes n
+       JOIN citations c ON c.note=n.id JOIN events e ON e.id=c.source
+       WHERE n.category='instructions' GROUP BY n.id ORDER BY n.id DESC`,
+    )
+    .all();
+  const texts = readPreferences(db)
+    .filter((entry) => entry.list === 'persona')
+    .map((entry) => entry.text);
+  const found = rows.map((row) => {
+    const text = `${row.title}: ${row.text}`.replace(/\s+/gu, ' ');
+    const kept = row.status !== 'superseded' && fits('persona', [...texts, text]);
+    if (kept) texts.push(text);
+    return { text, kept, source: Number(row.source), time: Number(row.timestamp) };
+  });
+  const add = db.prepare(
+    "INSERT INTO preferences(list,text,source,started,ended) VALUES('persona',?,?,?,?)",
+  );
+  for (const { text, kept, source, time } of found.reverse())
+    add.run(text, source, time, kept ? null : time);
+  db.exec("DELETE FROM notes WHERE category='instructions'");
+}
+
+// SQLite is authoritative. These copies are for the operator to read.
+export function projectPreferences(db: DatabaseSync, dataDir: string): void {
+  const dir = privateDir(join(dataDir, 'preferences'));
+  const day = (time: number) => new Date(time).toISOString().slice(0, 10);
+  for (const list of lists) {
+    const line = (entry: PastPreference) => {
+      const facts = [
+        entry.askedBy ? 'asked for in ' + literal(entry.askedBy.messageId) : 'default',
+        'from ' + day(entry.from),
+        entry.until !== undefined && 'until ' + day(entry.until),
+        entry.endedBy && 'ended by ' + literal(entry.endedBy.messageId),
+        entry.replacedBy && 'replaced by ' + entry.replacedBy,
+      ];
+      return `${entry.id}. ${literal(entry.text)} (${facts.filter(Boolean).join(', ')})\n`;
+    };
+    const all = readPastPreferences(db, list).reverse();
+    const current = all.filter((entry) => entry.until === undefined).map(line);
+    const past = all.filter((entry) => entry.until !== undefined).map(line);
+    writePrivate(
+      dir,
+      list + '.md',
+      `# ${list}\n\n${current.join('')}\n## Earlier entries\n\n${past.join('')}`,
+    );
+  }
+}

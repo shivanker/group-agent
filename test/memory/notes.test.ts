@@ -75,10 +75,9 @@ test('all citations must exist and editing any source removes dependent claims i
 test('private Markdown files include literal titles, body, status and sources and rebuild on open', (t) => {
   const { options, db, open } = fixture(t);
   const dir = join(options.dataDir, 'notes');
-  const file = join(dir, 'instructions.md');
+  const file = join(dir, 'open.md');
   assert.deepEqual(readdirSync(dir).sort(), [
     'decisions.md',
-    'instructions.md',
     'open.md',
     'people.md',
     'projects.md',
@@ -87,7 +86,7 @@ test('private Markdown files include literal titles, body, status and sources an
   db.ingest(event(1));
   const note: Note = {
     ...proposal,
-    category: 'instructions',
+    category: 'open',
     title: 'A `name`\n# title',
     text: 'First\n\n![image](https://example.org)\n<div>',
   };

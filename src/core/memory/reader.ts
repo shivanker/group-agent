@@ -1,6 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { ChatEvent } from '../../shared/event.ts';
 import { readNotes, type DatedNote, type Note } from './notes.ts';
+import {
+  readPastPreferences,
+  readPreferences,
+  type List,
+  type PastPreference,
+  type Preference,
+} from './preferences.ts';
 import { find, within, type Scope } from './search.ts';
 
 export type { Scope };
@@ -34,6 +41,16 @@ export class MemoryReader {
   /** The notes, newest first, each with the time of the newest message it cites. */
   datedNotes(): DatedNote[] {
     return readNotes(this.#db);
+  }
+
+  /** How members want the agent to talk now, oldest first. */
+  preferences(): Preference[] {
+    return readPreferences(this.#db);
+  }
+
+  /** Every entry a list ever had, newest first. */
+  pastPreferences(list: List): PastPreference[] {
+    return readPastPreferences(this.#db, list);
   }
 
   search(query: string, vector?: number[], limit = 12, scope: Scope = {}): Passage[] {

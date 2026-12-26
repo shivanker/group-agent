@@ -21,6 +21,7 @@ import {
 } from './calls.ts';
 import { projectNotes, saveNotes, type Note } from './notes.ts';
 import { jobSummary, retryFailed, type RetryRequest } from './operator.ts';
+import { projectPreferences, savePreferences, type PreferenceChange } from './preferences.ts';
 import { MemoryReader, type Passage } from './reader.ts';
 import {
   queueDue,
@@ -35,9 +36,13 @@ import { contextRetryMs, maxAttempts, openStore, transaction, type Options } fro
 
 export type { Passage, Scope } from './reader.ts';
 export type { DatedNote } from './notes.ts';
+export type { Asker, List, Preference } from './preferences.ts';
 export type { Note };
 export type { ApiCall } from './calls.ts';
-export type { NewSchedule, Schedule, ScheduleChanges } from './schedules.ts';
+export type { NewSchedule, Schedule } from './schedules.ts';
+
+/** What a finished job changes besides its own state. A job that fails or is replaced changes nothing. */
+export type Changes = ScheduleChanges & { preferences?: PreferenceChange[] };
 
 export type Job = {
   id: number;
@@ -69,6 +74,7 @@ export class Memory extends MemoryReader {
     this.#options = { ...options };
     try {
       projectNotes(this.#db, options.dataDir);
+      projectPreferences(this.#db, options.dataDir);
     } catch (error) {
       this.close();
       throw error;
@@ -359,15 +365,18 @@ export class Memory extends MemoryReader {
       .get(job.id, job.attempts, job.generation, job.event.eventId, job.kind);
   }
 
-  // Schedules change only together with the job that asked for it, after its message was sent.
-  finish(job: Job, changes: ScheduleChanges = {}): void {
+  // Schedules and preferences change only together with the job that asked for it, after its
+  // message was sent.
+  finish(job: Job, changes: Changes = {}): void {
     const db = this.#db;
     transaction(db, () => {
       if (!this.current(job)) return;
       db.prepare("UPDATE jobs SET status='done',reason=NULL WHERE id=?").run(job.id);
       saveSchedules(db, job, changes);
+      savePreferences(db, job, changes.preferences ?? [], Date.now());
       dropCalls(db, job);
     });
+    if (changes.preferences?.length) projectPreferences(db, this.#options.dataDir);
   }
 
   fail(job: Job, reason: string, retry: boolean): void {

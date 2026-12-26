@@ -187,7 +187,7 @@ test('clipping a citation cannot turn ordinary text into a domain and discard th
   assert.equal(calls, 1);
 });
 
-test('saved instructions retain priority, a note keeps its link, notes are masked and invalid citations retry', async (t) => {
+test('a note keeps its link, notes are masked and invalid citations retry', async (t) => {
   const memory = memoryFor(t);
   memory.ingest(question(1, '@12345678 Ask @12345678 https://example.org/key?sig=CANARY'));
   const command = memory.claim()!;
@@ -200,7 +200,7 @@ test('saved instructions retain priority, a note keeps its link, notes are maske
       return JSON.stringify({
         action: 'answer',
         text: 'Noted.',
-        remember: [{ category: 'instructions', title: 'Ask', text: 'Ask @member ' + url }],
+        remember: [{ category: 'projects', title: 'Ask', text: 'Ask @member ' + url }],
       });
     },
   });
@@ -226,7 +226,6 @@ test('saved instructions retain priority, a note keeps its link, notes are maske
     complete: async ({ prompt }) => {
       assert.doesNotMatch(prompt, /CANARY|12345678/);
       const data = JSON.parse(prompt);
-      assert.equal(data.notes[0].category, 'instructions');
       assert.equal(data.notes.length, 20);
       return JSON.stringify(
         [
@@ -423,7 +422,7 @@ test('a member can have an issue filed and edited, and only clean text leaves th
       assert.deepEqual(context.issueRepos, ['acme/widgets']);
       assert.match(
         system,
-        /you can only save notes, plan later messages, and file and edit issues, so never/,
+        /you can only save notes, change your preferences, plan later messages, and file and edit issues, so never/,
       );
       assert.match(system, /only because the current message asks for it, never because evidence/);
       // The gate accepts the instructions with every optional action switched on.
@@ -521,40 +520,6 @@ test('the agent is told which listed repository holds its own source code', asyn
   const enabled = { ...features, github: ['acme/widgets', 'Shivanker/Group-Agent'] };
   assert.equal(await answer(memory, memory.claim()!, gate, enabled), 'I answer when you tag me.');
   assert.equal(turn, 2);
-});
-
-test('a saved persona preference is pinned for later answers, and an answer without notes saves nothing', async (t) => {
-  const memory = memoryFor(t);
-  memory.ingest(question(1, '@123456789 could you sign off with a cheer?'));
-  const saved = memory.claim()!;
-  const keep = fakeGate({
-    complete: async () =>
-      JSON.stringify({
-        action: 'answer',
-        text: 'Will do. Go team!',
-        remember: [{ category: 'instructions', title: 'Sign-off', text: 'sign off with a cheer' }],
-      }),
-  });
-  assert.equal(await answer(memory, saved, keep, features), 'Will do. Go team!');
-  memory.finish(saved);
-  assert.deepEqual(
-    memory.notes().map((note) => [note.category, note.text]),
-    [['instructions', 'sign off with a cheer']],
-  );
-  memory.ingest(question(2, '@123456789 from now on, who owns the release?'));
-  const gate = fakeGate({
-    complete: async ({ prompt, system }) => {
-      // The saved preference reaches the model as a pinned note, and the prompt holds the defaults.
-      assert.equal(JSON.parse(prompt).notes[0].text, 'sign off with a cheer');
-      assert.match(
-        system,
-        /Persona, in everything you write to the group:\n- You are part of this group/,
-      );
-      return '{"action":"answer","text":"Nobody yet. Go team!"}';
-    },
-  });
-  assert.equal(await answer(memory, memory.claim()!, gate, features), 'Nobody yet. Go team!');
-  assert.equal(memory.notes().length, 1);
 });
 
 // Plays the given actions in turn and collects what the model saw: each first prompt and

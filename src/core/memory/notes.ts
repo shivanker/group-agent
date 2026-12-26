@@ -1,11 +1,12 @@
-import { chmodSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { id } from '../../shared/event.ts';
+import { literal, privateDir, writePrivate } from './files.ts';
 import { transaction } from './store.ts';
 
-const categories = ['people', 'projects', 'decisions', 'open', 'instructions'] as const;
+const categories = ['people', 'projects', 'decisions', 'open'] as const;
 const noteSchema = z.strictObject({
   category: z.enum(categories),
   title: z.string().trim().min(1),
@@ -36,8 +37,7 @@ export function readNotes(db: DatabaseSync): DatedNote[] {
     }));
 }
 
-// Callers validate standing instructions and recheck the generating job
-// immediately before writing. Bind each citation to the exact current revision.
+// Callers recheck the generating job immediately before writing. Bind each citation to the exact current revision.
 export function saveNotes(db: DatabaseSync, input: Note[]): void {
   transaction(db, () => {
     // Keep competing claims distinct. A status update identifies an existing
@@ -62,15 +62,6 @@ export function saveNotes(db: DatabaseSync, input: Note[]): void {
   });
 }
 
-// Format untrusted text as literal Markdown, including links and HTML.
-function literal(text: string): string {
-  let length = 1;
-  for (const [run] of text.matchAll(/`+/g)) length = Math.max(length, run.length + 1);
-  const ticks = '`'.repeat(length);
-  const pad = length === 1 ? '' : ' ';
-  return ticks + pad + text.replace(/\s+/gu, ' ') + pad + ticks;
-}
-
 function render(note: Note): string {
   const body = note.text
     .split(/\r\n?|\n/)
@@ -81,21 +72,16 @@ function render(note: Note): string {
 
 // SQLite is authoritative. Rebuild at startup to repair interrupted renames.
 export function projectNotes(db: DatabaseSync, dataDir: string, only?: Note['category']): void {
-  const dir = join(dataDir, 'notes');
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  if (!lstatSync(dir).isDirectory()) throw new Error('Invalid notes directory');
-  chmodSync(dir, 0o700);
+  const dir = privateDir(join(dataDir, 'notes'));
+  // An older version kept preferences here. They live in their own lists now.
+  rmSync(join(dir, 'instructions.md'), { force: true });
   const notes = readNotes(db);
   for (const category of categories) {
     if (only && only !== category) continue;
-    const file = join(dir, category + '.md');
-    const temp = file + '.tmp';
     const body = notes
       .filter((n) => n.category === category)
       .map(render)
       .join('');
-    rmSync(temp, { force: true });
-    writeFileSync(temp, '# ' + category + '\n\n' + body, { mode: 0o600, flag: 'wx', flush: true });
-    renameSync(temp, file);
+    writePrivate(dir, category + '.md', '# ' + category + '\n\n' + body);
   }
 }

@@ -22,7 +22,7 @@ export async function consolidate(memory: Memory, job: Job, models: ModelClient)
     .map((item) => evidence.add(item, item.derived.length ? 3200 : 1200));
   const previous = memory
     .notes()
-    .filter((n) => n.category !== 'instructions' && n.status !== 'superseded')
+    .filter((n) => n.status !== 'superseded')
     .slice(0, 24);
   const existing = previous.map((note) => {
     const { refs, ...fields } = evidence.note(note);

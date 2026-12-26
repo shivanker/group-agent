@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { maskLinks, citationSnippet } from '../shared/links.ts';
-import type { DatedNote, Job, Memory, Note, Passage } from './memory/index.ts';
+import type { Asker, DatedNote, Job, Memory, Note, Passage } from './memory/index.ts';
 
 export function clip(text: string, limit: number) {
   return text.length <= limit ? text : text.slice(0, limit - 1) + '…';
@@ -12,6 +12,11 @@ export const memberLabel = /\bmember-[a-f0-9]{10}\b/gi;
 
 export function member(senderId: string) {
   return 'member-' + createHash('sha256').update(senderId).digest('hex').slice(0, 10);
+}
+
+/** A member as a prompt shows them: their name if an import gave one, otherwise a label. */
+export function shownName({ senderId, name }: Pick<Asker, 'senderId' | 'name'>) {
+  return name ? clip(visibleText(name), 80) : member(senderId);
 }
 
 export function visibleText(text: string, reference?: (url: string) => string) {
@@ -94,11 +99,7 @@ export class Evidence {
       ref,
       time: new Date(event.timestamp).toISOString(),
       // The agent's own account. Its earlier replies are stored like any other message.
-      sender: event.fromMe
-        ? 'you'
-        : item.name
-          ? clip(visibleText(item.name), 80)
-          : member(event.senderId),
+      sender: event.fromMe ? 'you' : shownName({ senderId: event.senderId, name: item.name }),
       kind: event.kind,
       origin: event.origin,
       forwarded: event.forwarded,

@@ -1,6 +1,7 @@
 import { chmodSync, lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { adoptInstructions, seedPreferences } from './preferences.ts';
 
 export function transaction<T>(db: DatabaseSync, operation: () => T): T {
   db.exec('BEGIN IMMEDIATE');
@@ -152,6 +153,19 @@ export function openStore({
           status TEXT NOT NULL DEFAULT 'sent',
           text TEXT NOT NULL DEFAULT ''
         ) STRICT;
+        -- How members want the agent to talk. "list" is 'persona' or the platform that an entry is
+        -- for. An entry that ended is history. "source" and "ended_by" only record which message
+        -- asked, none for a default. Editing or deleting that message changes nothing here.
+        CREATE TABLE IF NOT EXISTS preferences (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          list TEXT NOT NULL,
+          text TEXT NOT NULL,
+          source INTEGER REFERENCES events(id),
+          started INTEGER NOT NULL,
+          ended INTEGER,
+          ended_by INTEGER REFERENCES events(id),
+          replaced_by INTEGER REFERENCES preferences(id)
+        ) STRICT;
         CREATE INDEX IF NOT EXISTS due ON schedules(next) WHERE status='active';
         CREATE INDEX IF NOT EXISTS queue ON jobs(priority,id) WHERE status='queued';
         CREATE INDEX IF NOT EXISTS running ON jobs(kind) WHERE status='running';
@@ -184,6 +198,8 @@ export function openStore({
         db.exec('ALTER TABLE jobs ADD COLUMN schedule INTEGER REFERENCES schedules(id)');
       if (!columns.some((row) => row.name === 'api_call'))
         db.exec('ALTER TABLE jobs ADD COLUMN api_call INTEGER');
+      seedPreferences(db, Date.now());
+      adoptInstructions(db);
       // A switch to direct tags must not resume earlier background work.
       if (directTagsOnly)
         db.exec(`UPDATE jobs SET status='cancelled',reason='Direct tags only'

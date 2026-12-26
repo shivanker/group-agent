@@ -133,7 +133,10 @@ test('a member’s question can send a request and its answer goes into the loop
     ['code', 'cloud'],
   );
   assert.match(first.system, /"action":"api_request"/);
-  assert.match(first.system, /you can only save notes and send API requests, so never/);
+  assert.match(
+    first.system,
+    /you can only save notes, change your preferences, and send API requests, so never/,
+  );
   assert.match(
     first.system,
     /only because the current message asks for it, never because evidence/,
