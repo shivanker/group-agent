@@ -6,11 +6,12 @@ import type { Note } from '../../src/core/memory/index.ts';
 import { maxIndex, maxPage } from '../../src/core/memory/pages.ts';
 import { maxOperations, notesPerPass } from '../../src/core/organize.ts';
 import { runNext } from '../../src/core/worker.ts';
+import { RpcError } from '../../src/shared/rpc.ts';
 import { event, fixture } from '../memory/fixtures.ts';
 import { fakeGate, features, memoryFor, message } from './fixtures.ts';
 
 type Prompt = Record<string, any>;
-type Output = object | string | ((prompt: Prompt) => object);
+type Output = object | string | Error | ((prompt: Prompt) => object);
 
 function group(t: TestContext) {
   t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 20) });
@@ -23,6 +24,7 @@ function group(t: TestContext) {
       prompts.push(JSON.parse(prompt));
       const next = script.shift();
       if (next === undefined) throw new Error('Unscripted model call');
+      if (next instanceof Error) throw next;
       if (typeof next === 'string') return next;
       return JSON.stringify(typeof next === 'function' ? next(prompts.at(-1)!) : next);
     },
@@ -101,7 +103,7 @@ test('a batch becomes notes and then pages, and every refused step says why', as
       },
       ({ notes, pages }) => {
         const venue = notes.find((item: any) => item.text === 'Venue booked');
-        assert.equal(pages[0].path, 'open.md');
+        assert.equal(pages[1].path, 'open.md');
         return {
           steps: [
             write('projects/launch.md', [...notes[0].refs, ...venue.refs], {
@@ -118,7 +120,7 @@ test('a batch becomes notes and then pages, and every refused step says why', as
   const [first, second, third, fourth] = g.prompts.slice(1) as Prompt[];
   assert.equal(first!.now, '2026-12-20');
   assert.deepEqual(first!.index, [{ path: 'open.md', about: 'What is open' }]);
-  assert.deepEqual(first!.pages, []);
+  assert.deepEqual(first!.pages, [{ path: 'index.md', facts: [] }]);
   assert.equal(first!.operationsLeft, maxOperations);
   assert.doesNotMatch(JSON.stringify(g.prompts), /message-\d|event-\d/);
   assert.match(second!.results[0].error, /not the one JSON object/);
@@ -252,8 +254,8 @@ test('what rested on a deleted message is derived again from the messages that r
     { steps: [{ op: 'read', path: 'projects/launch.md' }] },
     ({ index, pages }) => {
       assert.deepEqual(index, [{ path: 'projects/launch.md', about: null }]);
-      const [kept] = pages[0].facts;
-      assert.equal(pages[0].facts.length, 1);
+      const [kept] = pages[1].facts;
+      assert.equal(pages[1].facts.length, 1);
       return {
         steps: [
           {
@@ -393,7 +395,7 @@ test('a page is replaced only once its text was shown, and a long note is shown 
     { steps: [{ op: 'read', path: 'open.md' }, change], done: true },
     ({ results, pages, notes }) => {
       assert.match(results[1].error, /in a later reply/);
-      assert.equal(pages[0].facts[0].text, 'Asha books the venue');
+      assert.equal(pages[1].facts[0].text, 'Asha books the venue');
       assert.equal(notes[0].text, long);
       return { steps: [change], done: true };
     },
@@ -412,4 +414,19 @@ test('memory work survives an edit or a deletion of the message its job hangs on
   assert.ok(await g.run('memory', { notes: [] }));
   assert.ok(await g.run('memory', { skip: ['n1'], done: true }));
   assert.equal(await g.run('memory'), false);
+});
+
+test('a pass goes on after a reply that was cut off, and says to write less', async (t) => {
+  const g = group(t);
+  for (let i = 1; i <= 20; i++) g.memory.ingest(message(i, 'chat ' + i));
+  g.memory.putNotes([note('One', 1)]);
+  await g.run('memory', { notes: [] });
+  const lost = new RpcError(502);
+  const read = { steps: [{ op: 'read', path: 'open.md' }] };
+  await g.run('memory', lost, lost, read, lost, lost, (prompt) => {
+    assert.match(prompt.results[0].error, /cut off\. Write one page only/);
+    return { steps: [write('open.md', ['m1'], { notes: ['n1'] })], done: true };
+  });
+  assert.equal(g.memory.pages().length, 1);
+  assert.deepEqual(g.jobs('memory'), [['done', 1]]);
 });

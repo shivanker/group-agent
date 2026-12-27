@@ -10,6 +10,8 @@ type Config = {
   keys: Partial<Record<Model['provider'], string>>;
   transport?: Transport;
 };
+// About what a model writes before the 90-second timeout. A longer reply is lost either way.
+const maxOutput = 10_000;
 type Operation = 'complete' | 'transcribe' | 'embed' | 'upload' | 'remove';
 type RequestBody = { type: string; body: Buffer };
 const json = (value: unknown): RequestBody => ({
@@ -172,14 +174,14 @@ export function providers(config: Config, trace: string): ModelClient {
             store: false,
             instructions: system,
             input,
-            max_output_tokens: 6000,
+            max_output_tokens: maxOutput,
             ...(uploaded ? { tools: [{ type: 'video_read', execution: 'server' }] } : {}),
           }
         : {
             model: model.id,
             system,
             messages: input,
-            max_tokens: 6000,
+            max_tokens: maxOutput,
             ...(model.effort && { output_config: { effort: model.effort } }),
           };
       return await api(
