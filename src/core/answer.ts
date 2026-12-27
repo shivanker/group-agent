@@ -511,8 +511,6 @@ export async function answer(
   const quoted = event.quotedId ? memory.get(event.quotedId) : undefined;
   const relevant = [current, ...(quoted ? [quoted] : [])];
   const notes = memory.datedNotes().filter((n) => n.status !== 'superseded');
-  const pages = memory.pages();
-  memory.observePages(job);
   const latest = memory
     .recent(16)
     .reverse()
@@ -524,6 +522,10 @@ export async function answer(
     features.embeddings && topic
       ? await gate.embed(Buffer.from(topic).subarray(0, 8000).toString()).catch(() => undefined)
       : undefined;
+  // Read together, so that a note which moves to a page meanwhile is in one of the two.
+  const pages = memory.pages();
+  const loose = memory.looseNotes();
+  memory.observePages(job);
   const shown = new Set([...latest, ...relevant].map((x) => x.event.messageId));
   const related = memory
     .search(topic, vector, 8, { exclude: event.messageId })
@@ -571,7 +573,7 @@ export async function answer(
         .filter((page) => page.path !== indexPath)
         .map((page) => ({ path: page.path, about: visibleText(page.about) })),
     },
-    notes: memory.looseNotes().map((n) => evidence.note(n)),
+    notes: loose.map((n) => evidence.note(n)),
     webSearch: features.webSearch,
     pages: features.pages,
     github: features.github ?? [],

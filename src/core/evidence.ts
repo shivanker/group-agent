@@ -125,13 +125,14 @@ export class Evidence {
       refs: this.#references(sourceIds),
     }));
   }
-  note(note: Note | DatedNote, sources = 8) {
-    const refs = this.#references(note.sourceIds.slice(0, sources));
+  note(note: Note | DatedNote, sources = 8, limit = 600) {
+    // Register every message behind the note, also when only some are shown.
+    const refs = this.#references(note.sourceIds).slice(0, sources);
     return {
       category: note.category,
       status: note.status,
       title: clip(visibleText(note.title), 120),
-      text: clip(visibleText(note.text), 600),
+      text: clip(visibleText(note.text), limit),
       // The day of the newest message behind the note, so that notes can be put in order.
       ...('time' in note ? { date: new Date(note.time).toISOString().slice(0, 10) } : {}),
       refs,

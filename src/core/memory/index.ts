@@ -60,7 +60,10 @@ export type Job = {
   generation: number;
 };
 
-/** Which jobs a worker takes. A pass over the memory pages is long, so it has its own lane. */
+/**
+ * Which jobs a worker takes. What writes the notes and the pages shares a lane, so that a note
+ * never changes under a pass, and a long pass holds up nothing else.
+ */
 export type Lane = 'all' | 'reply' | 'background' | 'memory';
 
 function normalize(text: string) {
@@ -213,9 +216,16 @@ export class Memory extends MemoryReader {
         if (invalidated) this.#refreshNotes = true;
         db.prepare('DELETE FROM passages WHERE rowid=?').run(old.id!);
         db.prepare('UPDATE events SET head=0 WHERE id=?').run(old.id!);
-        db.prepare(
-          `UPDATE jobs SET status='cancelled' WHERE source=? AND status IN ('queued','running')`,
-        ).run(old.id!);
+        const cancelled = db
+          .prepare(
+            `UPDATE jobs SET status='cancelled' WHERE source=? AND status IN ('queued','running')
+            RETURNING kind`,
+          )
+          .all(old.id!);
+        // Notes, pages and other messages can still wait for a pass that hung on this message.
+        invalidated ||= cancelled.some(
+          (row) => row.kind === 'consolidate' || row.kind === 'memory',
+        );
         // The agent wrote the task from the old text, so it goes with it, like a note.
         db.prepare(
           "UPDATE schedules SET status='cancelled',next=NULL WHERE source=? AND status='active'",
@@ -396,7 +406,8 @@ export class Memory extends MemoryReader {
           `SELECT j.id,j.kind,j.attachment,j.url,j.schedule,j.api_call,j.attempts,j.generation,e.payload
         FROM jobs j JOIN active e ON j.source=e.id
         WHERE j.status='queued' AND j.ready<=?
-          AND (?='all' OR ?=CASE WHEN j.kind IN ('reply','memory') THEN j.kind ELSE 'background' END)
+          AND (?='all' OR ?=CASE WHEN j.kind='reply' THEN 'reply'
+            WHEN j.kind IN ('consolidate','memory') THEN 'memory' ELSE 'background' END)
           AND (j.kind!='reply' OR e.timestamp<=? OR NOT EXISTS (
             SELECT 1 FROM jobs x
             WHERE x.source IN (j.source, (SELECT id FROM active

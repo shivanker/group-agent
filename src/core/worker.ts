@@ -163,7 +163,7 @@ export async function runNext(options: WorkerOptions, lane: Lane = 'all') {
 }
 
 // A long clip or a slow page must not block a tagged question, nor a pass over
-// the memory pages a reminder. One consumer for each lane bounds concurrency, including when importing a large export.
+// the notes or memory pages a reminder. One consumer for each lane bounds concurrency, including when importing a large export.
 export async function runWorkers(options: WorkerOptions, signal: AbortSignal) {
   async function run(lane: Lane) {
     while (!signal.aborted) {

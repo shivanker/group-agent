@@ -73,11 +73,11 @@ test('a batch becomes notes and then pages, and every refused step says why', as
     status: 'confirmed',
   });
   assert.ok(
-    await g.run('background', {
+    await g.run('memory', {
       notes: [found('Launch on Monday', 'm2'), found('Venue booked', 'm3'), found('Hi', 'm4')],
     }),
   );
-  // The pass over the pages is a job of its own, which leaves the background lane free.
+  // The passes over notes and pages have a lane of their own and leave the background free.
   assert.equal(await g.run('background'), false);
   const long = 'x'.repeat(600);
   const facts = (count: number) =>
@@ -125,7 +125,7 @@ test('a batch becomes notes and then pages, and every refused step says why', as
   assert.deepEqual(
     third!.results.map((item: any) => item.error?.replace(/^([^.]*)\..*/, '$1')),
     [
-      'Read this page first',
+      'Read this page first and write it in a later reply',
       undefined,
       'There is no such page yet',
       'There can be no such page',
@@ -156,7 +156,7 @@ test('a pass ends after its operations, and what is left gets another only after
   const g = group(t);
   for (let i = 1; i <= 20; i++) g.memory.ingest(message(i, 'chat ' + i));
   for (let i = 1; i <= notesPerPass + 2; i++) g.memory.putNote(note('Fact ' + i, 1));
-  await g.run('background', { notes: [] });
+  await g.run('memory', { notes: [] });
   const page = (i: number) => write(`projects/p${i}.md`, ['m1'], { notes: ['n' + (i + 1)] });
   await g.run('memory', {
     steps: Array.from({ length: maxOperations }, (_, i) => page(i)),
@@ -179,7 +179,7 @@ test('a pass ends after its operations, and what is left gets another only after
     claims: [{ text: 'y'.repeat(maxIndex - 900), sourceIds: ['message-1'] }],
   });
   for (let i = 21; i <= 40; i++) g.memory.ingest(message(i, 'chat'));
-  await g.run('background', { notes: [] });
+  await g.run('memory', { notes: [] });
   await g.run(
     'memory',
     { steps: [write('people/asha.md', ['m1'], { about: 'z'.repeat(200) })] },
@@ -193,7 +193,7 @@ test('unreadable replies fail the job, and the pages written before stay', async
   const g = group(t);
   for (let i = 1; i <= 20; i++) g.memory.ingest(message(i, 'chat ' + i));
   g.memory.putNotes([note('One', 1), note('Two', 2)]);
-  await g.run('background', { notes: [] });
+  await g.run('memory', { notes: [] });
   const bad = ['no', '{"steps":[]}', '{"steps":[{"op":"shell"}]}'];
   await g.run('memory', { steps: [write('open.md', ['m1'], { notes: ['n1'] })] }, ...bad);
   assert.match(g.prompts.at(-1)!.results[0].error, /Give a step, notes to skip or done/);
@@ -213,7 +213,7 @@ test('unreadable replies fail the job, and the pages written before stay', async
 test('what rested on a deleted message is derived again from the messages that remain', async (t) => {
   const g = group(t);
   for (let i = 1; i <= 45; i++) g.memory.ingest(message(i, 'chat ' + i));
-  for (let i = 0; i < 2; i++) await g.run('background', { notes: [] });
+  for (let i = 0; i < 2; i++) await g.run('memory', { notes: [] });
   const both = note('Asha moved it to Monday', 1, { sourceIds: ['message-1', 'message-44'] });
   g.memory.putNotes([both]);
   g.memory.putPage(
@@ -231,7 +231,7 @@ test('what rested on a deleted message is derived again from the messages that r
   assert.deepEqual(g.memory.notes(), []);
 
   // The old message that remains is read again next to the latest ones, and only once.
-  await g.run('background', ({ batch }) => {
+  await g.run('memory', ({ batch }) => {
     assert.equal(batch[0].text, 'chat 1');
     assert.equal(batch.length, 21);
     return {
@@ -275,7 +275,7 @@ test('what rested on a deleted message is derived again from the messages that r
 
   // A page that only lost its line is worth a pass, without any new note.
   g.memory.ingest(message(51, '', { kind: 'delete', messageId: 'message-3' }));
-  await g.run('background', { notes: [] });
+  await g.run('memory', { notes: [] });
   assert.ok(await g.run('memory', { done: true }));
 });
 
@@ -288,7 +288,7 @@ test('a pass stops when a message behind a page changes under it', async (t) => 
     about: 'Asha',
     claims: [{ text: 'In Leeds', sourceIds: ['message-2'] }],
   });
-  await g.run('background', { notes: [] });
+  await g.run('memory', { notes: [] });
   await g.run('memory', () => {
     g.memory.ingest(message(30, 'In York', { kind: 'edit', messageId: 'message-2' }));
     return { steps: [write('open.md', ['m1'], { notes: ['n1'] })], done: true };
@@ -374,4 +374,42 @@ test('the backfill files every note from before there were pages, pass after pas
   assert.equal(memory.pages().flatMap((page) => page.claims).length, 478);
   assert.equal(memory.notes().length, 478);
   assert.deepEqual(memory.looseNotes(), []);
+});
+
+test('a page is replaced only once its text was shown, and a long note is shown whole', async (t) => {
+  const g = group(t);
+  for (let i = 1; i <= 20; i++) g.memory.ingest(message(i, 'chat ' + i));
+  const long = 'x'.repeat(900) + ' only if funded.';
+  g.memory.putNotes([note(long, 1)]);
+  g.memory.putPage({
+    path: 'open.md',
+    about: 'What is open',
+    claims: [{ text: 'Asha books the venue', sourceIds: ['message-2'] }],
+  });
+  await g.run('memory', { notes: [] });
+  const change = write('open.md', ['m1'], { notes: ['n1'] });
+  await g.run(
+    'memory',
+    { steps: [{ op: 'read', path: 'open.md' }, change], done: true },
+    ({ results, pages, notes }) => {
+      assert.match(results[1].error, /in a later reply/);
+      assert.equal(pages[0].facts[0].text, 'Asha books the venue');
+      assert.equal(notes[0].text, long);
+      return { steps: [change], done: true };
+    },
+  );
+  assert.equal(g.memory.pages()[0]!.claims[0]!.text, 'Fact on open.md');
+});
+
+test('memory work survives an edit or a deletion of the message its job hangs on', async (t) => {
+  const g = group(t);
+  for (let i = 1; i <= 3; i++) g.memory.ingest(message(i, 'chat ' + i));
+  g.memory.putNotes([note('One', 1)]);
+  assert.ok(g.memory.buildPages(true).queued);
+  g.memory.ingest(message(4, 'chat 3!', { kind: 'edit', messageId: 'message-3' }));
+  g.memory.ingest(message(5, '', { kind: 'delete', messageId: 'message-3' }));
+  assert.deepEqual(g.jobs('memory'), []);
+  assert.ok(await g.run('memory', { notes: [] }));
+  assert.ok(await g.run('memory', { skip: ['n1'], done: true }));
+  assert.equal(await g.run('memory'), false);
 });

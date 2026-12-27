@@ -86,7 +86,7 @@ test('a lost message takes every fact it supported off the pages, and other note
     db.looseNotes().map((item) => item.text),
     ['Monday'],
   );
-  assert.equal(db.claim('background')!.kind, 'consolidate');
+  assert.equal(db.claim('memory')!.kind, 'consolidate');
 
   // An edit counts like a deletion, and a page with nothing left is gone.
   db.ingest(event(6, { kind: 'edit', messageId: 'm3', text: 'The venue fell through.' }));
