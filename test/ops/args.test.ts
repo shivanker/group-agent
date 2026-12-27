@@ -29,6 +29,8 @@ test('refuse ambiguous input or unsupported operations before doing any work', (
     'restart import',
     'start --commit',
     'retry-failed --kind reply',
+    'build-memory --kind memory',
+    'build-memory now',
     'restore --commit',
     'update now',
     'stop -- --remove-orphans',

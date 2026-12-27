@@ -39,6 +39,8 @@ const retry = z.strictObject({
   kind: z.enum(['attachment', 'links', 'embed', 'consolidate', 'memory']).optional(),
 });
 
+const build = z.strictObject({ commit: z.boolean() });
+
 export function coreServer(
   memory: Memory,
   groupId: string,
@@ -88,6 +90,15 @@ export function coreServer(
           const parsed = retry.safeParse(body);
           if (!parsed.success) throw new RpcError(400);
           return memory.retryFailed(parsed.data);
+        },
+      },
+      '/v1/build-memory': {
+        token: operatorToken,
+        limit: 1024,
+        run: (body: unknown) => {
+          const parsed = build.safeParse(body);
+          if (!parsed.success) throw new RpcError(400);
+          return memory.buildPages(parsed.data.commit);
         },
       },
     }),

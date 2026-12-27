@@ -35,6 +35,7 @@ test('operator routes require a separate capability and strict request bodies', 
   for (const [path, body] of [
     ['/v1/jobs', null],
     ['/v1/retry-failed', { commit: true }],
+    ['/v1/build-memory', { commit: true }],
   ] as const) {
     await assert.rejects(disabled.call(path, body), { status: 403 });
     for (const token of [events, imports])
@@ -52,6 +53,9 @@ test('operator routes require a separate capability and strict request bodies', 
     { commit: true, extra: 1 },
   ])
     await assert.rejects(call('/v1/retry-failed', body), { status: 400 });
+  for (const body of [null, {}, { commit: 1 }, { commit: true, extra: 1 }])
+    await assert.rejects(call('/v1/build-memory', body), { status: 400 });
+  assert.deepEqual(await call('/v1/build-memory', { commit: true }), { notes: 0, queued: false });
   assert.deepEqual(await call('/v1/jobs', null), { counts: [], retryable: 0 });
 });
 

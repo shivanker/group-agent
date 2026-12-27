@@ -10,6 +10,7 @@ import { type Mode } from './config.ts';
 function operator(
   mode: Mode,
   config: Record<string, string>,
+  route: '/v1/jobs' | '/v1/retry-failed' | '/v1/build-memory',
   request?: { commit: boolean; kind?: string },
 ) {
   const token = operatorToken(
@@ -17,7 +18,6 @@ function operator(
     mode === 'demo' ? 'synthetic' : config.GROUP_ID!,
   );
   const endpoint = { socketPath: 'data/' + mode + '/ipc/core/api.sock', token };
-  const route = request ? '/v1/retry-failed' : '/v1/jobs';
   return callLocal(endpoint, route, request ?? null, { timeoutMs: 15000 }).catch((error) => {
     if (error instanceof RpcError && error.status === 403)
       throw new OperatorError(
@@ -25,7 +25,7 @@ function operator(
       );
     if (request?.commit)
       throw new OperatorError(
-        'Cannot confirm the retry. Check core health and jobs before retrying.',
+        'Cannot confirm the change. Check core health and jobs before trying again.',
       );
     throw new OperatorError(
       'Core unavailable. Check status or start it with ./agent ' +
@@ -35,7 +35,7 @@ function operator(
 }
 
 export async function jobSummary(mode: Mode, config: Record<string, string>) {
-  const result = (await operator(mode, config)) as ReturnType<Memory['jobs']>;
+  const result = (await operator(mode, config, '/v1/jobs')) as ReturnType<Memory['jobs']>;
   if (!Array.isArray(result?.counts) || !Number.isSafeInteger(result.retryable))
     throw new OperatorError('Unexpected response from the core. Check its version.');
   return result;
@@ -54,12 +54,27 @@ export async function queue({ mode, command, values }: Invocation, config: Recor
       );
     if (!summary.counts.length) console.info('No jobs.');
     console.info('Eligible for retry', summary.retryable);
+  } else if (command === 'build-memory') {
+    const commit = !!values.commit;
+    if (mode === 'live' && commit) console.error('Filing notes can incur provider charges.');
+    const { notes, queued } = (await operator(mode, config, '/v1/build-memory', {
+      commit,
+    })) as ReturnType<Memory['buildPages']>;
+    console.info(notes, 'notes are not on a memory page (' + mode + ').');
+    console.info(
+      queued
+        ? 'Filing them in the background. Run this again without --commit to see what is left.'
+        : commit
+          ? 'Nothing queued. There is nothing to file, a pass is already queued or DIRECT_TAGS_ONLY is on.'
+          : 'No changes made. Use --commit to file them.',
+    );
   } else {
     const commit = !!values.commit;
     if (mode === 'live' && commit) console.error('Requeued work can incur provider charges.');
-    const result = (await operator(mode, config, { commit, kind: values.kind })) as ReturnType<
-      Memory['retryFailed']
-    >;
+    const result = (await operator(mode, config, '/v1/retry-failed', {
+      commit,
+      kind: values.kind,
+    })) as ReturnType<Memory['retryFailed']>;
     console.info(
       commit ? 'Requeued' : 'Preview',
       commit ? result.retried : result.eligible,

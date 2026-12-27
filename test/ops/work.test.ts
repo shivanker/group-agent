@@ -52,5 +52,21 @@ test('operator commands speak to the current core without disclosing or requeuin
   assert.equal(db.claim()?.kind, 'attachment');
   assert.equal(db.claim(), undefined);
   assert.match(printed, /Requeued 1 attachment/);
+
+  db.putNote({
+    category: 'people',
+    title: 'PRIVATE',
+    text: 'PRIVATE',
+    status: 'confirmed',
+    sourceIds: ['m1'],
+  });
+  await run('build-memory');
+  assert.match(printed, /1 notes are not on a memory page \(live\)\.\nNo changes made/);
+  assert.equal(db.claim(), undefined);
+  await run('build-memory --commit');
+  assert.match(printed, /Filing them in the background/);
+  assert.equal(db.claim()?.kind, 'memory');
+  await run('build-memory --commit');
+  assert.match(printed, /Nothing queued/);
   assert.doesNotMatch(printed, new RegExp('PRIVATE|' + token));
 });

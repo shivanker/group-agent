@@ -20,7 +20,7 @@ import {
   type ApiCall,
 } from './calls.ts';
 import { fileNotes, projectNotes, saveNotes, type Note } from './notes.ts';
-import { jobSummary, retryFailed, type RetryRequest } from './operator.ts';
+import { buildPages, jobSummary, retryFailed, type RetryRequest } from './operator.ts';
 import { forgetClaims, indexPath, projectPages, savePage, type Page } from './pages.ts';
 import { projectPreferences, savePreferences, type PreferenceChange } from './preferences.ts';
 import { MemoryReader, type Passage } from './reader.ts';
@@ -379,6 +379,10 @@ export class Memory extends MemoryReader {
 
   retryFailed(request: RetryRequest) {
     return retryFailed(this.#db, this.#options, request);
+  }
+
+  buildPages(commit: boolean) {
+    return buildPages(this.#db, this.#options, commit);
   }
 
   claim(lane: Lane = 'all'): Job | undefined {

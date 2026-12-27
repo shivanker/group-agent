@@ -64,6 +64,7 @@ async function run(input: Invocation) {
       return viewer(config);
     case 'jobs':
     case 'retry-failed':
+    case 'build-memory':
       requireReady(mode, config);
       return queue(input, config);
     default:
@@ -88,7 +89,7 @@ async function main() {
   process.umask(0o077);
   const readOnly =
     ['viewer', 'status', 'logs', 'doctor', 'jobs'].includes(input.command) ||
-    (['restore', 'retry-failed'].includes(input.command) && !input.values.commit);
+    (['restore', 'retry-failed', 'build-memory'].includes(input.command) && !input.values.commit);
   const lock = readOnly ? undefined : acquire(input.mode, input.command);
   try {
     await run(input);

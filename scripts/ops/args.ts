@@ -15,6 +15,7 @@ const commands = {
   import: 'Preview a UTF-8 export from a file, export folder or stdin. --commit writes it',
   jobs: 'Count current jobs by kind and status without printing chat data',
   'retry-failed': 'Preview failed background work. --commit requeues it, never replies',
+  'build-memory': 'Preview how many notes no memory page holds yet. --commit files them',
   backup: 'Snapshot stopped services into a new private directory',
   restore: 'Verify a backup. --commit restores it offline and keeps the old state',
   update: 'Rebuild from this checkout and apply to running services',
@@ -38,6 +39,7 @@ const allowed: Partial<Record<Command, (keyof typeof options)[]>> = {
   import: ['commit', 'month-first', 'include-overlaps', 'offset-minutes', 'names'],
   restore: ['commit'],
   'retry-failed': ['commit', 'kind'],
+  'build-memory': ['commit'],
 };
 
 export const help = `Usage   ./agent [--demo] COMMAND [OPTIONS]
@@ -53,6 +55,7 @@ ${Object.entries(commands)
   logs [SERVICE] [-f|--follow] [--tail N]
   import [FILE|FOLDER] [--offset-minutes=N] [--month-first] [--include-overlaps] [--names] [--commit]
   retry-failed [--kind attachment|links|embed|consolidate|memory] [--commit]
+  build-memory [--commit]
   backup [NEW_DIRECTORY]
   restore DIRECTORY [--commit]
 

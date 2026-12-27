@@ -1,9 +1,12 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { Note } from '../../src/core/memory/index.ts';
 import { maxIndex, maxPage } from '../../src/core/memory/pages.ts';
 import { maxOperations, notesPerPass } from '../../src/core/organize.ts';
 import { runNext } from '../../src/core/worker.ts';
+import { event, fixture } from '../memory/fixtures.ts';
 import { fakeGate, features, memoryFor, message } from './fixtures.ts';
 
 type Prompt = Record<string, any>;
@@ -292,4 +295,83 @@ test('a pass stops when a message behind a page changes under it', async (t) => 
   });
   assert.deepEqual(g.memory.pages(), []);
   assert.deepEqual(g.jobs('memory'), [['queued', 1]]);
+});
+
+test('the backfill files every note from before there were pages, pass after pass, once it is asked for', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const { db, options, open, close } = fixture(t);
+  // A group of the former version: 480 notes on 400 messages, two of them instructions.
+  for (let i = 1; i <= 400; i++) db.ingest(event(i, { text: 'message ' + i }));
+  for (let job; (job = db.claim());) db.finish(job);
+  close();
+  const raw = new DatabaseSync(join(options.dataDir, 'memory.sqlite'));
+  raw.exec('DROP TABLE preferences; DROP TABLE pages; DROP TABLE revisit');
+  raw.exec('ALTER TABLE notes DROP COLUMN state');
+  const add = raw.prepare(
+    "INSERT INTO notes(category,title,text,status,sources) VALUES(?,?,?,'confirmed',?)",
+  );
+  const cite = raw.prepare(
+    'INSERT INTO citations(note,source) SELECT ?,id FROM events WHERE message_id=?',
+  );
+  for (let i = 1; i <= 480; i++) {
+    const category = i > 478 ? 'instructions' : ['people', 'projects', 'decisions', 'open'][i % 4]!;
+    const source = 'm' + (1 + (i % 400));
+    cite.run(
+      add.run(category, 'Note ' + i, 'text ' + i, JSON.stringify([source])).lastInsertRowid,
+      source,
+    );
+  }
+  raw.close();
+
+  const memory = open();
+  assert.equal(memory.notes().length, 478);
+  assert.deepEqual(
+    memory
+      .pastPreferences('persona')
+      .slice(0, 2)
+      .map((entry) => [entry.text, entry.askedBy!.messageId]),
+    [
+      ['Note 480: text 480', 'm81'],
+      ['Note 479: text 479', 'm80'],
+    ],
+  );
+  // The newest are in view of an answer. No pass starts by itself.
+  assert.equal(memory.looseNotes().length, 20);
+  let calls = 0;
+  const gate = fakeGate({
+    complete: async ({ prompt }) => {
+      const data = JSON.parse(prompt);
+      if (data.batch) return '{"notes":[]}';
+      calls++;
+      const path = `projects/part-${data.index.length + 1}.md`;
+      const { notes } = data;
+      return JSON.stringify({
+        steps: [
+          {
+            op: 'write',
+            path,
+            about: 'Part',
+            facts: notes.map((item: any) => ({ text: item.text, refs: item.refs })),
+            notes: notes.map((item: any) => item.id),
+          },
+        ],
+        done: true,
+      });
+    },
+  });
+  const adapter = { media: async () => Buffer.from(''), reply: async () => {} };
+  const run = () => runNext({ memory, features, adapter, gate: () => gate });
+  for (let i = 401; i <= 420; i++) memory.ingest(event(i));
+  while (await run());
+  assert.equal(calls, 0);
+  assert.deepEqual(memory.buildPages(false), { notes: 478, queued: false });
+  assert.equal(await run(), false);
+
+  assert.deepEqual(memory.buildPages(true), { notes: 478, queued: true });
+  while (await run());
+  assert.equal(calls, Math.ceil(478 / notesPerPass));
+  assert.deepEqual(memory.buildPages(true), { notes: 0, queued: false });
+  assert.equal(memory.pages().flatMap((page) => page.claims).length, 478);
+  assert.equal(memory.notes().length, 478);
+  assert.deepEqual(memory.looseNotes(), []);
 });

@@ -53,6 +53,27 @@ export function jobSummary(db: DatabaseSync, options: Options) {
   };
 }
 
+/**
+ * Hands every note that is not on a memory page yet to the pass that files them, including those
+ * from before there were pages. One pass queues the next until all are filed.
+ */
+export function buildPages(db: DatabaseSync, options: Options, commit: boolean) {
+  const notes = Number(db.prepare("SELECT count(*) AS n FROM notes WHERE state!='filed'").get()!.n);
+  // Direct tags only rules out work that nobody tagged for.
+  if (!commit || !notes || options.directTagsOnly) return { notes, queued: false };
+  return transaction(db, () => {
+    db.exec("UPDATE notes SET state='new' WHERE state='old'");
+    const added = db
+      .prepare(
+        `INSERT INTO jobs(source,kind,priority) SELECT id,'memory',2 FROM active
+         WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE kind='memory' AND status IN ('queued','running'))
+         ORDER BY timestamp DESC,message_id DESC LIMIT 1`,
+      )
+      .run();
+    return { notes, queued: !!added.changes };
+  });
+}
+
 export function retryFailed(db: DatabaseSync, options: Options, { commit, kind }: RetryRequest) {
   const params = filters(options, kind);
   const selection = `${current} WHERE ${eligible}`;
