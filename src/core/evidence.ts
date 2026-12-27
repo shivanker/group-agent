@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { maskLinks, citationSnippet } from '../shared/links.ts';
-import type { Asker, DatedNote, Job, Memory, Note, Passage } from './memory/index.ts';
+import type { Asker, Claim, DatedNote, Job, Memory, Note, Passage } from './memory/index.ts';
 
 export function clip(text: string, limit: number) {
   return text.length <= limit ? text : text.slice(0, limit - 1) + '…';
@@ -112,11 +112,21 @@ export class Evidence {
       failed: item.failed,
     };
   }
-  note(note: Note | DatedNote, sources = 8) {
-    const refs = note.sourceIds.slice(0, sources).flatMap((id) => {
+  #references(ids: string[]) {
+    return ids.flatMap((id) => {
       const item = this.#memory.get(id);
       return item ? [this.#reference(item)] : [];
     });
+  }
+  /** The facts on a memory page, each with the messages behind it. */
+  claims(claims: Claim[]) {
+    return claims.map(({ text, sourceIds }) => ({
+      text: visibleText(text),
+      refs: this.#references(sourceIds),
+    }));
+  }
+  note(note: Note | DatedNote, sources = 8) {
+    const refs = this.#references(note.sourceIds.slice(0, sources));
     return {
       category: note.category,
       status: note.status,

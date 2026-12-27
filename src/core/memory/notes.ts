@@ -18,16 +18,20 @@ export type Note = z.infer<typeof noteSchema>;
 /** A stored note with the time its newest source message was written. */
 export type DatedNote = Note & { time: number };
 
-export function readNotes(db: DatabaseSync): DatedNote[] {
+/** A stored note by its number, for filing it on a memory page. */
+export type NumberedNote = DatedNote & { id: number };
+
+export function readNotes(db: DatabaseSync, clause = 'ORDER BY n.id DESC'): NumberedNote[] {
   return db
     .prepare(
-      `SELECT category,title,text,status,sources,
+      `SELECT n.id,category,title,text,status,sources,
         (SELECT max(e.timestamp) FROM citations c JOIN events e ON e.id=c.source WHERE c.note=n.id)
           AS time
-      FROM notes n ORDER BY id DESC`,
+      FROM notes n ${clause}`,
     )
     .all()
-    .map(({ category, title, text, status, sources, time }) => ({
+    .map(({ id, category, title, text, status, sources, time }) => ({
+      id: Number(id),
       category: category as Note['category'],
       title: String(title),
       text: String(text),
@@ -37,14 +41,22 @@ export function readNotes(db: DatabaseSync): DatedNote[] {
     }));
 }
 
-// Callers recheck the generating job immediately before writing. Bind each citation to the exact current revision.
+/** The newest notes that no memory page holds yet, for an answer to see. */
+export function readLoose(db: DatabaseSync): NumberedNote[] {
+  return readNotes(db, "WHERE state!='filed' AND status!='superseded' ORDER BY n.id DESC LIMIT 20");
+}
+
+// Callers recheck the generating job immediately before writing.
+// Bind each citation to the exact current revision.
 export function saveNotes(db: DatabaseSync, input: Note[]): void {
   transaction(db, () => {
     // Keep competing claims distinct. A status update identifies an existing
     // claim by category, title, body and the same set of sources.
     const put = db.prepare(
-      `INSERT INTO notes(category,title,text,status,sources) VALUES (?,?,?,?,?)
-      ON CONFLICT(category,title,text,sources) DO UPDATE SET status=excluded.status
+      // A page that holds the claim has to hear of its new status.
+      `INSERT INTO notes(category,title,text,status,sources,state) VALUES (?,?,?,?,?,'new')
+      ON CONFLICT(category,title,text,sources) DO UPDATE SET status=excluded.status,
+        state=CASE WHEN status=excluded.status THEN state ELSE 'new' END
       RETURNING id`,
     );
     const lookup = db.prepare('SELECT id FROM active WHERE message_id=?');
@@ -60,6 +72,13 @@ export function saveNotes(db: DatabaseSync, input: Note[]): void {
       }
     }
   });
+}
+
+/** Marks notes as dealt with, on a page or because no page needs them. A search still finds them. */
+export function fileNotes(db: DatabaseSync, ids: number[]): void {
+  db.prepare("UPDATE notes SET state='filed' WHERE id IN (SELECT value FROM json_each(?))").run(
+    JSON.stringify(ids),
+  );
 }
 
 function render(note: Note): string {

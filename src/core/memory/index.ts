@@ -19,8 +19,9 @@ import {
   startCall,
   type ApiCall,
 } from './calls.ts';
-import { projectNotes, saveNotes, type Note } from './notes.ts';
+import { fileNotes, projectNotes, saveNotes, type Note } from './notes.ts';
 import { jobSummary, retryFailed, type RetryRequest } from './operator.ts';
+import { forgetClaims, projectPages, savePage, type Page } from './pages.ts';
 import { projectPreferences, savePreferences, type PreferenceChange } from './preferences.ts';
 import { MemoryReader, type Passage } from './reader.ts';
 import {
@@ -36,6 +37,7 @@ import { contextRetryMs, maxAttempts, openStore, transaction, type Options } fro
 
 export type { Passage, Scope } from './reader.ts';
 export type { DatedNote } from './notes.ts';
+export type { Claim, Page } from './pages.ts';
 export type { Asker, List, Preference } from './preferences.ts';
 export type { Note };
 export type { ApiCall } from './calls.ts';
@@ -74,6 +76,7 @@ export class Memory extends MemoryReader {
     this.#options = { ...options };
     try {
       projectNotes(this.#db, options.dataDir);
+      projectPages(this.#db, options.dataDir);
       projectPreferences(this.#db, options.dataDir);
     } catch (error) {
       this.close();
@@ -93,6 +96,18 @@ export class Memory extends MemoryReader {
       AND kind IN ('reply','consolidate','scheduled','outcome')`,
       )
       .run(event.eventId, job.id, job.attempts, job.generation);
+  }
+
+  /** The same for everything behind the memory index, whose lines name no message themselves. */
+  observePages(job: Job): void {
+    this.#db
+      .prepare(
+        `INSERT OR IGNORE INTO observed(job,revision)
+      SELECT j.id,e.event_id FROM jobs j,pages p,json_each(p.claims) c,
+        json_each(c.value,'$.sourceIds') s JOIN active e ON e.message_id=s.value
+      WHERE p.head=1 AND j.id=? AND j.status='running' AND j.attempts=? AND j.generation=?`,
+      )
+      .run(job.id, job.attempts, job.generation);
   }
 
   #invalidateReaders(revision: string) {
@@ -181,10 +196,16 @@ export class Memory extends MemoryReader {
             (timestamp === old.timestamp && eventId < String(old.event_id)))
         )
           return true;
+        // What else supported a lost note is read again, to see what it says by itself.
+        db.prepare(
+          `INSERT OR IGNORE INTO revisit SELECT o.source FROM citations c
+          JOIN citations o ON o.note=c.note WHERE c.source=? AND o.source!=c.source`,
+        ).run(old.id!);
         const removed = db
           .prepare('DELETE FROM notes WHERE id IN (SELECT note FROM citations WHERE source=?)')
           .run(old.id!);
-        invalidated = !!removed.changes;
+        const forgotten = forgetClaims(db, messageId, Date.now());
+        invalidated = !!removed.changes || forgotten;
         if (invalidated) this.#refreshNotes = true;
         db.prepare('DELETE FROM passages WHERE rowid=?').run(old.id!);
         db.prepare('UPDATE events SET head=0 WHERE id=?').run(old.id!);
@@ -246,6 +267,7 @@ export class Memory extends MemoryReader {
     // Leave the flag set if projection fails so even a duplicate retry repairs it.
     if (this.#refreshNotes) {
       projectNotes(db, this.#options.dataDir);
+      projectPages(db, this.#options.dataDir);
       this.#refreshNotes = false;
     }
     return accepted;
@@ -261,6 +283,15 @@ export class Memory extends MemoryReader {
     const category = notes[0]!.category;
     const onePage = notes.every((note) => note.category === category);
     projectNotes(this.#db, this.#options.dataDir, onePage ? category : undefined);
+  }
+
+  /** Writes a memory page and files the notes that it takes in. A page without claims is removed. */
+  putPage(page: Page, notes: number[] = []): void {
+    transaction(this.#db, () => {
+      savePage(this.#db, page, Date.now());
+      fileNotes(this.#db, notes);
+    });
+    projectPages(this.#db, this.#options.dataDir, page.path);
   }
 
   jobs() {

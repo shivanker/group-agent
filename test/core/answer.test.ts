@@ -664,3 +664,57 @@ test('a fenced action is read whatever the length of its fence', async (t) => {
   });
   assert.equal(await answer(memory, memory.claim()!, gate, features), 'Ready.');
 });
+
+test('an answer always sees the memory index, reads pages by path and can cite what is behind a fact', async (t) => {
+  const memory = memoryFor(t);
+  memory.ingest(message(1, 'We launch on Monday, plan at https://example.org/key?sig=CANARY'));
+  memory.ingest(message(2, 'Asha runs the launch.'));
+  for (let i = 3; i < 25; i++) memory.ingest(message(i, 'banter'));
+  const facts = (text: string, count = 1) =>
+    Array.from({ length: count }, () => ({ text, sourceIds: ['message-1'] }));
+  memory.putPage({ path: 'index.md', about: '', claims: facts('The group runs events.') });
+  memory.putPage({
+    path: 'projects/launch.md',
+    about: 'The launch and who runs it',
+    claims: facts('Launch on Monday, https://example.org/key?sig=CANARY'),
+  });
+  for (const name of ['a', 'b', 'c'])
+    memory.putPage({ path: `people/${name}.md`, about: name, claims: facts('x'.repeat(400), 10) });
+  memory.putNote({
+    category: 'people',
+    title: 'Asha',
+    text: 'Runs the launch',
+    status: 'confirmed',
+    sourceIds: ['message-2'],
+  });
+  memory.ingest(question(30, '@123456789 when?'));
+  const { gate, prompts, results } = scripted(
+    { action: 'read_memory', paths: ['Projects/Launch.md', 'people/nobody.md'] },
+    { action: 'read_memory', paths: ['people/a.md', 'people/b.md', 'people/c.md'] },
+  );
+  const job = memory.claim('reply')!;
+  await answer(memory, job, gate, features);
+  const first = prompts[0];
+  assert.doesNotMatch(JSON.stringify(prompts), /CANARY|message-1/);
+  assert.equal(first.index.facts[0].text, 'The group runs events.');
+  assert.deepEqual(first.index.pages.at(-1), {
+    path: 'projects/launch.md',
+    about: 'The launch and who runs it',
+  });
+  // A note that no page holds yet is in view as well.
+  assert.deepEqual(
+    first.notes.map((note: any) => note.text),
+    ['Runs the launch'],
+  );
+  const [launch, people] = results();
+  const [fact] = launch.pages[0].facts;
+  assert.equal(fact.text, 'Launch on Monday, [link]');
+  assert.deepEqual(launch.pages[1], { path: 'people/nobody.md', missing: true });
+  assert.deepEqual([people.pages.length, people.next], [2, 'people/c.md']);
+  assert.deepEqual(fact.refs, first.index.facts[0].refs);
+  const cite = scripted({ action: 'answer', text: 'Monday.', sources: fact.refs });
+  assert.match(
+    await answer(memory, job, cite.gate, features),
+    /^Monday\.\n[^]*· We launch on Monday/,
+  );
+});

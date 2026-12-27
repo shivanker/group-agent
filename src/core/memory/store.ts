@@ -101,6 +101,9 @@ export function openStore({
           text TEXT NOT NULL,
           status TEXT NOT NULL,
           sources TEXT NOT NULL,
+          -- 'new' until a memory page took it in, then 'filed'. 'old' ones are from before there
+          -- were pages and wait for the operator to have them filed.
+          state TEXT NOT NULL,
           UNIQUE(category,title,text,sources)
         ) STRICT;
         CREATE TABLE IF NOT EXISTS citations (
@@ -109,6 +112,22 @@ export function openStore({
           PRIMARY KEY(source,note)
         ) STRICT;
         CREATE INDEX IF NOT EXISTS note_citations ON citations(note);
+
+        -- What the agent knows, by topic, written from the notes. Each write adds a version, and
+        -- only the one at the head is ever shown. "claims" lists each fact with its message IDs.
+        CREATE TABLE IF NOT EXISTS pages (
+          id INTEGER PRIMARY KEY,
+          path TEXT NOT NULL,
+          about TEXT NOT NULL,
+          claims TEXT NOT NULL,
+          time INTEGER NOT NULL,
+          head INTEGER NOT NULL DEFAULT 1
+        ) STRICT;
+        CREATE UNIQUE INDEX IF NOT EXISTS current_pages ON pages(path) WHERE head=1;
+        -- Messages that supported a note together with one that is gone. They are read again.
+        CREATE TABLE IF NOT EXISTS revisit (
+          source INTEGER PRIMARY KEY REFERENCES events(id)
+        ) STRICT;
 
         CREATE TABLE IF NOT EXISTS jobs (
           id INTEGER PRIMARY KEY,
@@ -198,6 +217,13 @@ export function openStore({
         db.exec('ALTER TABLE jobs ADD COLUMN schedule INTEGER REFERENCES schedules(id)');
       if (!columns.some((row) => row.name === 'api_call'))
         db.exec('ALTER TABLE jobs ADD COLUMN api_call INTEGER');
+      if (
+        !db
+          .prepare('PRAGMA table_info(notes)')
+          .all()
+          .some((row) => row.name === 'state')
+      )
+        db.exec("ALTER TABLE notes ADD COLUMN state TEXT NOT NULL DEFAULT 'old'");
       seedPreferences(db, Date.now());
       adoptInstructions(db);
       // A switch to direct tags must not resume earlier background work.

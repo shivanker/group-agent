@@ -223,7 +223,7 @@ test('notes of the former instructions category become persona entries that keep
   for (let i = 1; i <= 3; i++) g.memory.ingest(message(i, 'Wish ' + i));
   g.close();
   const raw = new DatabaseSync(join(g.dataDir, 'memory.sqlite'));
-  raw.exec('DROP TABLE preferences');
+  raw.exec('DROP TABLE preferences; ALTER TABLE notes DROP COLUMN state');
   ['x'.repeat(1100), 'Be sassy.', 'y'.repeat(1100)].forEach((text, i) => {
     const note = raw
       .prepare(

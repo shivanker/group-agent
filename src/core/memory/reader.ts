@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { ChatEvent } from '../../shared/event.ts';
-import { readNotes, type DatedNote, type Note } from './notes.ts';
+import { readLoose, readNotes, type DatedNote, type Note } from './notes.ts';
+import { readPages, type Page } from './pages.ts';
 import {
   readPastPreferences,
   readPreferences,
@@ -35,12 +36,22 @@ export class MemoryReader {
   }
 
   notes(): Note[] {
-    return this.datedNotes().map(({ time: _time, ...note }) => note);
+    return readNotes(this.#db).map(({ id: _id, time: _time, ...note }) => note);
   }
 
   /** The notes, newest first, each with the time of the newest message it cites. */
   datedNotes(): DatedNote[] {
     return readNotes(this.#db);
+  }
+
+  /** The newest notes that are not on a memory page yet. */
+  looseNotes(): DatedNote[] {
+    return readLoose(this.#db);
+  }
+
+  /** What the agent knows, by topic. */
+  pages(): Page[] {
+    return readPages(this.#db);
   }
 
   /** How members want the agent to talk now, oldest first. */
