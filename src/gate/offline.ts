@@ -49,6 +49,11 @@ export function offlineModels(audit: Audit, trace: string): ModelClient {
         if (request.role === 'quick') return 'The revised schedule confirms Monday.';
         const context = JSON.parse(request.prompt);
         if (context.batch) return '{"notes":[]}';
+        if (context.operationsLeft)
+          return JSON.stringify({
+            skip: context.notes.map((note: { id: string }) => note.id),
+            done: true,
+          });
         if (!context.history?.length) return '{"action":"search_group","query":"release"}';
         const source = context.recent.findLast(
           (item: { text: string }) => item.text === 'Confirmed for Monday.',

@@ -12,7 +12,7 @@ const current = 'FROM jobs j JOIN active e ON e.id=j.source';
 const terminal = "'too_large','malformed','output_too_large','rpc_410','rpc_413'";
 const eligible = `NOT $directTagsOnly AND j.status='failed' AND j.kind=coalesce($kind,j.kind)
   AND coalesce(j.reason,'') NOT IN (${terminal}) AND (
-  j.kind='consolidate'
+  j.kind IN ('consolidate','memory')
   OR (j.kind='embed' AND $embeddings)
   OR (j.kind='attachment' AND CASE json_extract(e.payload,'$.attachments[' || j.attachment || '].kind')
     WHEN 'audio' THEN $transcription ELSE coalesce(j.reason,'')!='unsupported' END)

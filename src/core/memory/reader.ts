@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { ChatEvent } from '../../shared/event.ts';
-import { readLoose, readNotes, type DatedNote, type Note } from './notes.ts';
+import { readLoose, readNotes, type DatedNote, type Note, type NumberedNote } from './notes.ts';
 import { readPages, type Page } from './pages.ts';
 import {
   readPastPreferences,
@@ -47,6 +47,11 @@ export class MemoryReader {
   /** The newest notes that are not on a memory page yet. */
   looseNotes(): DatedNote[] {
     return readLoose(this.#db);
+  }
+
+  /** The oldest notes that a pass over the memory pages has yet to deal with. */
+  unfiled(limit: number): NumberedNote[] {
+    return readNotes(this.#db, `WHERE state='new' ORDER BY n.id LIMIT ${limit}`);
   }
 
   /** What the agent knows, by topic. */

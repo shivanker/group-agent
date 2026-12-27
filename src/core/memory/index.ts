@@ -21,7 +21,7 @@ import {
 } from './calls.ts';
 import { fileNotes, projectNotes, saveNotes, type Note } from './notes.ts';
 import { jobSummary, retryFailed, type RetryRequest } from './operator.ts';
-import { forgetClaims, projectPages, savePage, type Page } from './pages.ts';
+import { forgetClaims, indexPath, projectPages, savePage, type Page } from './pages.ts';
 import { projectPreferences, savePreferences, type PreferenceChange } from './preferences.ts';
 import { MemoryReader, type Passage } from './reader.ts';
 import {
@@ -48,7 +48,8 @@ export type Changes = ScheduleChanges & { preferences?: PreferenceChange[] };
 
 export type Job = {
   id: number;
-  kind: 'attachment' | 'links' | 'embed' | 'reply' | 'consolidate' | 'scheduled' | 'outcome';
+  kind:
+    'attachment' | 'links' | 'embed' | 'reply' | 'consolidate' | 'memory' | 'scheduled' | 'outcome';
   /** For a scheduled run or the outcome of an API request, the message that asked for it. */
   event: ChatEvent;
   attachment?: Attachment;
@@ -58,6 +59,9 @@ export type Job = {
   attempts: number;
   generation: number;
 };
+
+/** Which jobs a worker takes. A pass over the memory pages is long, so it has its own lane. */
+export type Lane = 'all' | 'reply' | 'background' | 'memory';
 
 function normalize(text: string) {
   return text.trim().replace(/\s+/gu, ' ');
@@ -93,7 +97,7 @@ export class Memory extends MemoryReader {
       .prepare(
         `INSERT OR IGNORE INTO observed(job,revision)
       SELECT id,? FROM jobs WHERE id=? AND status='running' AND attempts=? AND generation=?
-      AND kind IN ('reply','consolidate','scheduled','outcome')`,
+      AND kind IN ('reply','consolidate','memory','scheduled','outcome')`,
       )
       .run(event.eventId, job.id, job.attempts, job.generation);
   }
@@ -121,7 +125,7 @@ export class Memory extends MemoryReader {
       const delay = contextRetryMs[Number(row.generation)];
       // Keep processing failures and changes of evidence on separate budgets.
       // After the last change only a fixed reply is eligible, never a new model call.
-      const failed = delay === undefined && row.kind === 'consolidate';
+      const failed = delay === undefined && (row.kind === 'consolidate' || row.kind === 'memory');
       this.#db
         .prepare(
           `UPDATE jobs SET status=?,generation=generation+1,attempts=attempts-1,
@@ -294,6 +298,43 @@ export class Memory extends MemoryReader {
     projectPages(this.#db, this.#options.dataDir, page.path);
   }
 
+  /** Marks notes that need no memory page. */
+  fileNotes(ids: number[]): void {
+    fileNotes(this.#db, ids);
+  }
+
+  /** The messages that supported a note together with one that is gone. */
+  revisits(limit: number): Passage[] {
+    return this.#db
+      .prepare(
+        'SELECT e.message_id FROM revisit r JOIN active e ON e.id=r.source ORDER BY r.source LIMIT ?',
+      )
+      .all(limit)
+      .map((row) => this.get(String(row.message_id))!);
+  }
+
+  /** Ends the wait of messages that were read again. */
+  revisited(items: Passage[]): void {
+    this.#db
+      .prepare(
+        `DELETE FROM revisit WHERE source IN (
+           SELECT id FROM events WHERE event_id IN (SELECT value FROM json_each(?)))`,
+      )
+      .run(JSON.stringify(items.map((item) => item.event.eventId)));
+  }
+
+  /** Queues a pass over the memory pages after this job, if one has something to do. */
+  queueOrganize(job: Job): void {
+    this.#db
+      .prepare(
+        `INSERT INTO jobs(source,kind,priority) SELECT source,'memory',2 FROM jobs WHERE id=?
+         AND NOT EXISTS (SELECT 1 FROM jobs WHERE kind='memory' AND status='queued')
+         AND (EXISTS (SELECT 1 FROM notes WHERE state='new')
+           OR EXISTS (SELECT 1 FROM pages WHERE head=1 AND about='' AND path!='${indexPath}'))`,
+      )
+      .run(job.id);
+  }
+
   jobs() {
     return jobSummary(this.#db, this.#options);
   }
@@ -340,7 +381,7 @@ export class Memory extends MemoryReader {
     return retryFailed(this.#db, this.#options, request);
   }
 
-  claim(lane: 'all' | 'reply' | 'background' = 'all'): Job | undefined {
+  claim(lane: Lane = 'all'): Job | undefined {
     const db = this.#db;
     return transaction(db, () => {
       // Give a tag's own or quoted evidence up to 90s to settle. This does
@@ -351,7 +392,7 @@ export class Memory extends MemoryReader {
           `SELECT j.id,j.kind,j.attachment,j.url,j.schedule,j.api_call,j.attempts,j.generation,e.payload
         FROM jobs j JOIN active e ON j.source=e.id
         WHERE j.status='queued' AND j.ready<=?
-          AND (?='all' OR (?='reply')=(j.kind='reply'))
+          AND (?='all' OR ?=CASE WHEN j.kind IN ('reply','memory') THEN j.kind ELSE 'background' END)
           AND (j.kind!='reply' OR e.timestamp<=? OR NOT EXISTS (
             SELECT 1 FROM jobs x
             WHERE x.source IN (j.source, (SELECT id FROM active

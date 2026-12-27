@@ -15,10 +15,11 @@ import {
 } from './answer.ts';
 import { checkCalls } from './api.ts';
 import { consolidate } from './consolidate.ts';
+import { organize } from './organize.ts';
 import { visibleText } from './evidence.ts';
 import { enrichAttachment, MediaError } from './media/index.ts';
 import type { Spool } from './media/spool.ts';
-import type { Job, Memory } from './memory/index.ts';
+import type { Job, Lane, Memory } from './memory/index.ts';
 import { maxAttempts } from './memory/store.ts';
 import { screen } from './redact.ts';
 
@@ -85,7 +86,12 @@ async function work(options: WorkerOptions, job: Job, trace: string): Promise<Re
       return;
     }
     case 'consolidate':
-      return consolidate(memory, job, gate);
+      await consolidate(memory, job, gate);
+      // Also when nothing new was found: a page can still wait for a new line.
+      if (memory.current(job)) memory.queueOrganize(job);
+      return;
+    case 'memory':
+      return organize(memory, job, gate);
     case 'reply': {
       await adapter.prepareReply?.(job.event.replyHandle!);
       if (!memory.current(job)) return;
@@ -135,10 +141,7 @@ async function work(options: WorkerOptions, job: Job, trace: string): Promise<Re
   }
 }
 
-export async function runNext(
-  options: WorkerOptions,
-  lane: 'all' | 'reply' | 'background' = 'all',
-) {
+export async function runNext(options: WorkerOptions, lane: Lane = 'all') {
   const { memory } = options;
   const job = memory.claim(lane);
   if (!job) return false;
@@ -159,10 +162,10 @@ export async function runNext(
   return true;
 }
 
-// A long clip or a slow page must not block a tagged question. One consumer
-// for each lane bounds concurrency, including when importing a large export.
+// A long clip or a slow page must not block a tagged question, nor a pass over
+// the memory pages a reminder. One consumer for each lane bounds concurrency, including when importing a large export.
 export async function runWorkers(options: WorkerOptions, signal: AbortSignal) {
-  async function run(lane: 'reply' | 'background') {
+  async function run(lane: Lane) {
     while (!signal.aborted) {
       if (!(await runNext(options, lane))) await delay(500);
     }
@@ -195,6 +198,7 @@ export async function runWorkers(options: WorkerOptions, signal: AbortSignal) {
   await Promise.all([
     run('reply'),
     run('background'),
+    run('memory'),
     ...(options.features.schedules ? [clock()] : []),
     ...(options.features.api ? [outcomes()] : []),
   ]);

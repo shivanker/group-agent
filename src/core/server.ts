@@ -36,7 +36,7 @@ const nameLinks = z.strictObject({
 
 const retry = z.strictObject({
   commit: z.boolean(),
-  kind: z.enum(['attachment', 'links', 'embed', 'consolidate']).optional(),
+  kind: z.enum(['attachment', 'links', 'embed', 'consolidate', 'memory']).optional(),
 });
 
 export function coreServer(

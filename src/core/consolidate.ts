@@ -17,13 +17,18 @@ Return only JSON {"notes":[{"category":"decisions","title":"Release","text":"Mon
 
 export async function consolidate(memory: Memory, job: Job, models: ModelClient) {
   const evidence = new Evidence(memory, job);
-  const batch = memory
-    .through(job.event.eventId, 20)
-    .map((item) => evidence.add(item, item.derived.length ? 3200 : 1200));
-  const previous = memory
-    .notes()
-    .filter((n) => n.status !== 'superseded')
-    .slice(0, 24);
+  const latest = memory.through(job.event.eventId, 20);
+  // A note goes when one of its messages does. Read what else it rested on again.
+  const again = memory.revisits(20);
+  const known = new Set(again.map((item) => item.event.messageId));
+  const batch = [...again, ...latest.filter((item) => !known.has(item.event.messageId))].map(
+    (item) => evidence.add(item, item.derived.length ? 3200 : 1200),
+  );
+  const notes = memory.notes().filter((n) => n.status !== 'superseded');
+  const previous = [
+    ...notes.slice(0, 24),
+    ...notes.slice(24).filter((n) => n.sourceIds.some((id) => known.has(id))),
+  ];
   const existing = previous.map((note) => {
     const { refs, ...fields } = evidence.note(note);
     return { ...fields, sources: refs };
@@ -69,5 +74,7 @@ export async function consolidate(memory: Memory, job: Job, models: ModelClient)
   if (proposals.length && !writes.length) throw new Error('No valid notebook entries');
   if (proposals.length > writes.length)
     console.warn('Skipped invalid notebook entries', { count: proposals.length - writes.length });
-  if (memory.current(job)) memory.putNotes(writes);
+  if (!memory.current(job)) return;
+  memory.putNotes(writes);
+  memory.revisited(again);
 }

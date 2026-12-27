@@ -52,7 +52,7 @@ ${Object.entries(commands)
   restart [SERVICE]
   logs [SERVICE] [-f|--follow] [--tail N]
   import [FILE|FOLDER] [--offset-minutes=N] [--month-first] [--include-overlaps] [--names] [--commit]
-  retry-failed [--kind attachment|links|embed|consolidate] [--commit]
+  retry-failed [--kind attachment|links|embed|consolidate|memory] [--commit]
   backup [NEW_DIRECTORY]
   restore DIRECTORY [--commit]
 
@@ -114,9 +114,9 @@ export function parseCommand(args: string[]) {
     throw new OperatorError('Use --offset-minutes=N with an integer from -720 to 840.');
   if (
     values.kind !== undefined &&
-    !['attachment', 'links', 'embed', 'consolidate'].includes(values.kind)
+    !['attachment', 'links', 'embed', 'consolidate', 'memory'].includes(values.kind)
   )
-    throw new OperatorError('Retry attachment, links, embed or consolidate jobs only.');
+    throw new OperatorError('Retry attachment, links, embed, consolidate or memory jobs only.');
   return { command, mode, argument, values };
 }
 export type Invocation = NonNullable<ReturnType<typeof parseCommand>>;
