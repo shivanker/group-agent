@@ -120,7 +120,7 @@ test('a batch becomes notes and then pages, and every refused step says why', as
   const [first, second, third, fourth] = g.prompts.slice(1) as Prompt[];
   assert.equal(first!.now, '2026-12-20');
   assert.deepEqual(first!.index, [{ path: 'open.md', about: 'What is open' }]);
-  assert.deepEqual(first!.pages, [{ path: 'index.md', facts: [] }]);
+  assert.deepEqual(first!.pages, [{ path: 'index.md', size: 0, facts: [] }]);
   assert.equal(first!.operationsLeft, maxOperations);
   assert.doesNotMatch(JSON.stringify(g.prompts), /message-\d|event-\d/);
   assert.match(second!.results[0].error, /not the one JSON object/);
@@ -178,16 +178,42 @@ test('a pass ends after its operations, and what is left gets another only after
   g.memory.putPage({
     path: 'index.md',
     about: '',
-    claims: [{ text: 'y'.repeat(maxIndex - 900), sourceIds: ['message-1'] }],
+    claims: [{ text: 'y'.repeat(maxIndex - 750), sourceIds: ['message-1'] }],
   });
   for (let i = 21; i <= 40; i++) g.memory.ingest(message(i, 'chat'));
   await g.run('memory', { notes: [] });
   await g.run(
     'memory',
-    { steps: [write('people/asha.md', ['m1'], { about: 'z'.repeat(200) })] },
+    { steps: [write('people/asha.md', ['m1'], { about: 'z'.repeat(120) })] },
+    (prompt) => {
+      assert.match(prompt.results[0].error, /^The index would hold 4\d+ of 4000 characters/);
+      assert.ok(prompt.indexSize > 3900);
+      const lines = Object.fromEntries(prompt.index.map((page: any) => [page.path, 'P']));
+      // Other lines can be shortened in one step. A write without a line keeps the one there is.
+      return {
+        steps: [
+          { op: 'lines', lines: { 'people/ghost.md': 'x' } },
+          { op: 'lines', lines },
+          write('people/asha.md', ['m1'], { about: 'z'.repeat(120) }),
+          write('people/asha.md', ['m1'], {
+            about: undefined,
+            facts: [{ text: 'New', refs: ['m1'] }],
+          }),
+        ],
+      };
+    },
     { skip: Array.from({ length: 12 }, (_, i) => 'n' + (i + 1)), done: true },
   );
-  assert.match(g.prompts.at(-1)!.results[0].error, /^The index would hold 4\d+ of 4000 characters/);
+  assert.match(g.prompts.at(-1)!.results[0].error, /Unknown pages/);
+  assert.deepEqual(
+    g.memory.pages().find((page) => page.path === 'people/asha.md'),
+    {
+      path: 'people/asha.md',
+      about: 'z'.repeat(120),
+      claims: [{ text: 'New', sourceIds: ['message-1'] }],
+    },
+  );
+  assert.equal(g.memory.pages().find((page) => page.path === 'projects/p3.md')!.about, 'P');
   assert.equal(await g.run('memory'), false);
 });
 
