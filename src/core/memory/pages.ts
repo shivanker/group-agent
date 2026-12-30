@@ -13,7 +13,7 @@ export type Page = { path: string; about: string; claims: Claim[] };
 
 export const indexPath = 'index.md';
 export const maxPage = 4000;
-export const maxIndex = 4000;
+export const maxIndex = 6000;
 
 const folders = ['people', 'projects'];
 const valid = new RegExp(

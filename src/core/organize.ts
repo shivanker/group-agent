@@ -14,7 +14,7 @@ const line = (limit: number) =>
     .string()
     .transform((text) => text.trim().replace(/\s+/gu, ' '))
     .pipe(z.string().min(1).max(limit));
-/** A page's line in the index. About 25 pages fit the index with lines this long. */
+/** A page's line in the index. About 35 pages fit the index with lines this long. */
 const maxAbout = 120;
 const path = z.string().max(200);
 const taken = z.array(z.string()).max(notesPerPass).default([]);

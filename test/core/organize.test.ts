@@ -186,8 +186,8 @@ test('a pass ends after its operations, and what is left gets another only after
     'memory',
     { steps: [write('people/asha.md', ['m1'], { about: 'z'.repeat(120) })] },
     (prompt) => {
-      assert.match(prompt.results[0].error, /^The index would hold 4\d+ of 4000 characters/);
-      assert.ok(prompt.indexSize > 3900);
+      assert.match(prompt.results[0].error, /^The index would hold 6\d+ of 6000 characters/);
+      assert.ok(prompt.indexSize > maxIndex - 100);
       const lines = Object.fromEntries(prompt.index.map((page: any) => [page.path, 'P']));
       // Other lines can be shortened in one step. A write without a line keeps the one there is.
       return {
