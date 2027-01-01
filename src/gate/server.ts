@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { maxOutgoing } from '../shared/adapter.ts';
 import { operation, traceId } from '../shared/gateway.ts';
 import type { ModelClient } from '../shared/models.ts';
 import { postSchema } from '../shared/provenance.ts';
@@ -35,8 +36,8 @@ async function execute(config: GateConfig, args: z.infer<typeof operation>) {
     case 'search':
       return searchWeb(config, args.trace, args.terms);
     case 'github': {
-      const { op: _op, trace, room: _room, ...request } = args;
-      return github(config, trace, request);
+      const { op: _op, trace, room, ...request } = args;
+      return github(config, trace, request, room);
     }
     case 'issue': {
       const { op: _op, trace, ...change } = args;
@@ -45,12 +46,12 @@ async function execute(config: GateConfig, args: z.infer<typeof operation>) {
     case 'api-list':
       return apiConnections(config, args.trace);
     case 'api': {
-      const { op: _op, trace, room: _room, ...request } = args;
-      return requestApi(config, trace, request);
+      const { op: _op, trace, room, ...request } = args;
+      return requestApi(config, trace, request, room);
     }
     case 'api-check': {
-      const { op: _op, trace, room: _room, ...check } = args;
-      return checkApi(config, trace, check);
+      const { op: _op, trace, room, ...check } = args;
+      return checkApi(config, trace, check, room);
     }
     case 'complete':
       return models.complete({
@@ -58,6 +59,8 @@ async function execute(config: GateConfig, args: z.infer<typeof operation>) {
         system: args.system,
         prompt: args.prompt,
         files: args.files?.map((file) => ({ ...file, data: decode(file.data) })),
+        cuts: args.cuts,
+        timeoutMs: args.timeoutMs,
       });
     case 'transcribe':
       return models.transcribe(decode(args.data), args.mime);
@@ -82,7 +85,8 @@ export function gateServers(config: GateConfig) {
       if (error instanceof Denied) {
         // Preflight rejections happen before an outbound attempt exists.
         if (!error.recorded) audit.blocked(component, request?.op, request?.trace, error.reason);
-        throw new RpcError(403);
+        // The core tells members when the budget is used up, so this refusal has its own status.
+        throw new RpcError(error.reason === 'daily budget used up' ? 429 : 403);
       }
       if (error instanceof RpcError) {
         audit.blocked(component, request?.op, request?.trace, 'invalid operation');
@@ -128,7 +132,7 @@ export function gateServers(config: GateConfig) {
         run: (body) =>
           guard('adapter', async () => {
             const check = z
-              .strictObject({ trace: traceId, text: z.string().min(1).max(8000) })
+              .strictObject({ trace: traceId, text: z.string().min(1).max(maxOutgoing) })
               .safeParse(body);
             if (!check.success) throw new RpcError(400);
             await checkReply(config, check.data.trace, check.data.text);

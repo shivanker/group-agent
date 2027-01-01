@@ -1,7 +1,9 @@
 import { z } from 'zod';
+import { defaultRoom } from '../shared/gateway.ts';
 import { issueBodyLimit, type GithubRequest, type IssueChange } from '../shared/github.ts';
 import { Audit, Denied } from './audit.ts';
 import { send, type Transport } from './network.ts';
+import { fitting } from './room.ts';
 import type { Sources } from './sources.ts';
 
 export type GithubPolicy = {
@@ -104,9 +106,9 @@ function terms(value = '') {
     .join(' ');
 }
 
-// The core keeps 12,000 characters of a result. End a list before that and
-// count what was left out, so a cut is never silent.
-function fit<T>(items: T[], budget = 9000) {
+// End a list where its share of the room does and count what was left out, so
+// a cut is never silent.
+function fit<T>(items: T[], budget: number) {
   let used = 0;
   const end = items.findIndex((item) => (used += JSON.stringify(item).length + 1) > budget);
   return end < 0 ? { kept: items } : { kept: items.slice(0, end), more: items.length - end };
@@ -229,11 +231,12 @@ const issueRow = (item: z.infer<typeof issue>, link: Link) => ({
 
 // Read-only lookups in the configured repositories. The gate chooses every
 // endpoint, sends GET alone and keeps the token. The reply may cite only the
-// repository links returned here.
+// repository links returned here. "room" is how much JSON the caller can take.
 export async function github(
   policy: GithubPolicy,
   trace: string,
   request: GithubRequest,
+  room = defaultRoom,
 ): Promise<unknown> {
   if (!policy.github) throw new Denied('github disabled');
   const repo = policy.github.repos.find(
@@ -243,6 +246,8 @@ export async function github(
   const scope = '/repos/' + repo;
   const missing = { error: 'Not found in ' + repo + '.' };
   const { link, grant } = repoLinks(policy, trace, repo);
+  // What the other fields of a result leave for its list or its text.
+  const beside = (fields: object) => room - JSON.stringify(fields).length;
 
   const get = <T>(
     path: string,
@@ -390,7 +395,7 @@ export async function github(
           ),
           discussion(item.number, item.comments, 4, 600),
         ]);
-        const listed = fit((files ?? []).map(fileRow), 3000);
+        const listed = fit((files ?? []).map(fileRow), room / 3);
         return {
           ...issueRow(item, link),
           state: item.merged ? 'merged' : item.state,
@@ -434,7 +439,7 @@ export async function github(
           additions: item.stats?.additions,
           deletions: item.stats?.deletions,
           changedFiles: item.files?.length,
-          files: fit((item.files ?? []).map(fileRow), 6000).kept,
+          files: fit((item.files ?? []).map(fileRow), (room * 2) / 3).kept,
         };
       }
       case 'branches': {
@@ -474,14 +479,16 @@ export async function github(
         );
         if (!found) return missing;
         if (Array.isArray(found)) {
+          const about = { path: path.join('/') || '/' };
           const entries = fit(
             found.map((item) => ({
               name: item.name,
               type: item.type,
               size: item.type === 'file' ? item.size : undefined,
             })),
+            beside({ ...about, entries: [], more: found.length }),
           );
-          return { path: path.join('/') || '/', entries: entries.kept, more: entries.more };
+          return { ...about, entries: entries.kept, more: entries.more };
         }
         const about = { path: found.path, size: found.size, url: link(found.html_url) };
         if (found.type !== 'file') return { ...about, type: found.type };
@@ -492,19 +499,18 @@ export async function github(
         if (bytes.includes(0)) return { ...about, error: 'Not a text file.' };
         const lines = bytes.toString('utf8').split('\n');
         const from = Math.min(request.line ?? 1, lines.length);
+        const page = { ...about, lines: lines.length, from, to: lines.length, text: '' };
+        const budget = beside(page);
         // Count the text as the core will receive it, escaped, so the lines
         // reported here are the lines the reader gets.
         const cost = (index: number) => JSON.stringify(lines[index]).length;
         let to = from;
         let size = cost(from - 1);
-        while (to < lines.length && to - from < 399 && size + cost(to) <= 9000) size += cost(to++);
-        return {
-          ...about,
-          lines: lines.length,
-          from,
-          to,
-          text: clip(lines.slice(from - 1, to).join('\n'), 9000),
-        };
+        while (to < lines.length && size + cost(to) <= budget) size += cost(to++);
+        const text = lines.slice(from - 1, to).join('\n');
+        // Only a single line can be longer than the room.
+        const end = fitting(text, budget);
+        return { ...page, to, text: end < text.length ? text.slice(0, end) + '…' : text };
       }
       case 'paths': {
         const listing = await get(
@@ -523,7 +529,8 @@ export async function github(
         // Without keywords, the directories show where to look.
         if (!words.length) {
           const all = listing.tree.filter((item) => item.type === 'tree').map((item) => item.path);
-          return { total: all.length, directories: fit(all).kept, partial };
+          const about = { total: all.length, partial };
+          return { ...about, directories: fit(all, beside({ ...about, directories: [] })).kept };
         }
         const hits = (path: string) => words.filter((word) => path.includes(word)).length;
         const files = listing.tree
@@ -531,19 +538,23 @@ export async function github(
           .map((item) => ({ path: item.path, score: hits(item.path.toLowerCase()) }))
           .filter((item) => item.score)
           .sort((a, b) => b.score - a.score);
-        return {
-          total: files.length,
-          order: 'most keywords in the path first',
-          files: fit(files.map((item) => item.path)).kept,
-          partial,
-        };
+        const about = { total: files.length, order: 'most keywords in the path first', partial };
+        const paths = files.map((item) => item.path);
+        return { ...about, files: fit(paths, beside({ ...about, files: [] })).kept };
       }
     }
   }
 
   const result = (await lookup()) ?? missing;
   grant();
-  return result;
+  // Rows that are clipped one by one can still add up to more than a small room.
+  const json = JSON.stringify(result);
+  if (json.length <= room) return result;
+  const end = fitting(json, room - 200);
+  return {
+    cut: `Cut to fit: the first ${end} of ${json.length} characters of the result.`,
+    result: json.slice(0, end),
+  };
 }
 
 // The agent's only writes. It files an issue, or changes the title, the

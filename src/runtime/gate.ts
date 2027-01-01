@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { parseIssueRepos, parseRepos } from '../shared/github.ts';
 import { parsePermitUrl, permitKey } from '../shared/permit.ts';
-import { resolvePresets } from '../shared/presets.ts';
+import { parseBudget, resolvePresets } from '../shared/presets.ts';
 import { listenLocal } from '../shared/rpc.ts';
 import { Audit } from '../gate/audit.ts';
 import { webUrl } from '../gate/network.ts';
@@ -15,6 +15,7 @@ run(async () => {
   const adapter = endpoint('gate-adapter'),
     core = endpoint('gate-core');
   const presets = resolvePresets(process.env);
+  const dailyBudget = parseBudget(process.env.DAILY_BUDGET_USD);
   const keys = demo
     ? {}
     : {
@@ -43,13 +44,14 @@ run(async () => {
     throw new Error('tool-permit key');
   }
   const sources = new Sources('/state/sources.sqlite', group);
+  const budget = dailyBudget ? { usd: dailyBudget, sources } : undefined;
   const audit = new Audit('/audit/requests.sqlite', Number(process.env.AUDIT_DAYS ?? 30));
   const prune = setInterval(() => audit.prune(), 3600_000);
   const servers = gateServers({
     audit,
     sources,
     models: (trace) =>
-      demo ? offlineModels(audit, trace) : providers({ audit, presets, keys }, trace),
+      demo ? offlineModels(audit, trace) : providers({ audit, presets, keys, budget }, trace),
     search: !demo && flag('WEB_SEARCH'),
     github: repos.length ? { repos, token, issues } : undefined,
     permit: permitUrl ? { url: webUrl(permitUrl), key: agentKey } : undefined,
@@ -67,7 +69,13 @@ run(async () => {
   console.info(
     demo
       ? 'Offline demo. Only synthetic responses are enabled.'
-      : JSON.stringify({ models: presets, github: repos, issues, toolPermit: !!permitUrl }),
+      : JSON.stringify({
+          models: presets,
+          dailyBudget,
+          github: repos,
+          issues,
+          toolPermit: !!permitUrl,
+        }),
   );
   onShutdown(() => {
     clearInterval(prune);

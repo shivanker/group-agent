@@ -51,6 +51,7 @@ services:
     environment:
       <<: *settings
       AUDIT_DAYS: '${AUDIT_DAYS:-30}'
+      DAILY_BUDGET_USD: '${DAILY_BUDGET_USD:-20}'
     secrets: [gate-core, gate-adapter, import, openai, anthropic, github, tool-permit]
     volumes:
       - ./data/${MODE:-demo}/gate:/state

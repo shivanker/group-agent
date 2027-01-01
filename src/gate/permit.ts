@@ -1,7 +1,9 @@
 import { z } from 'zod';
+import { defaultRoom } from '../shared/gateway.ts';
 import type { ApiAnswer, ApiCheck, ApiConnection, ApiRequest } from '../shared/permit.ts';
 import { Denied, type Audit } from './audit.ts';
 import { send, type Transport } from './network.ts';
+import { fitting } from './room.ts';
 
 export type PermitPolicy = {
   audit: Audit;
@@ -91,13 +93,10 @@ export async function apiConnections(policy: PermitPolicy, trace: string) {
   return connections;
 }
 
-// The loop keeps 12,000 characters of a result, counted as escaped JSON. Cut the text here to
-// what fits, and say so before it, where nothing cuts the note off.
-const room = 11_000;
-function fit(text: string) {
-  const size = (end: number) => JSON.stringify(text.slice(0, end)).length;
-  let end = text.length;
-  while (size(end) > room) end = Math.floor((end * room) / size(end));
+// Cut the text to the room that the caller has for the whole answer as JSON. The note about it
+// stands before the text, and with the ID and the status it takes less than 300 characters.
+function fit(text: string, room: number) {
+  const end = fitting(text, room - 300);
   return end === text.length
     ? text
     : `[Cut to fit: these are the first ${end} of ${text.length} characters. Ask for less at a time to see the rest.]\n${text.slice(0, end)}`;
@@ -109,6 +108,7 @@ async function call(
   operation: 'api' | 'api-check',
   params: { name: string; arguments: Record<string, unknown> },
   api: Pick<ApiRequest, 'connection' | 'method' | 'path'>,
+  room: number,
 ): Promise<ApiAnswer> {
   const answer = await ask(
     policy,
@@ -121,12 +121,17 @@ async function call(
   if ('refused' in answer) return { status: 'refused', text: answer.refused };
   const { content, _meta } = answer.result;
   const stored = _meta?.['tool-permit/call'];
-  const text = fit(content.map((block) => block.text ?? '').join('\n'));
+  const text = fit(content.map((block) => block.text ?? '').join('\n'), room);
   return stored ? { ...stored, text } : { status: 'refused', text };
 }
 
 /** Hands over one request, once. tool-permit adds the credentials, or refuses, or asks its owner. */
-export function requestApi(policy: PermitPolicy, trace: string, request: ApiRequest) {
+export function requestApi(
+  policy: PermitPolicy,
+  trace: string,
+  request: ApiRequest,
+  room = defaultRoom,
+) {
   const { connection, ...fields } = request;
   return call(
     policy,
@@ -134,10 +139,16 @@ export function requestApi(policy: PermitPolicy, trace: string, request: ApiRequ
     'api',
     { name: connection + suffix, arguments: fields },
     { connection, method: request.method, path: request.path },
+    room,
   );
 }
 
 /** Reads the outcome of an earlier request. It never sends that request again. */
-export function checkApi(policy: PermitPolicy, trace: string, { id, ...api }: ApiCheck) {
-  return call(policy, trace, 'api-check', { name: 'check_call', arguments: { id } }, api);
+export function checkApi(
+  policy: PermitPolicy,
+  trace: string,
+  { id, ...api }: ApiCheck,
+  room = defaultRoom,
+) {
+  return call(policy, trace, 'api-check', { name: 'check_call', arguments: { id } }, api, room);
 }

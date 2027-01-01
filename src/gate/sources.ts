@@ -26,6 +26,7 @@ export class Sources {
     CREATE INDEX IF NOT EXISTS by_url ON grants(url);
     CREATE TABLE IF NOT EXISTS searches(time INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS issue_changes(time INTEGER NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS spending(time INTEGER NOT NULL,usd REAL NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS filed(trace TEXT,repo TEXT,number INTEGER NOT NULL,time INTEGER NOT NULL,PRIMARY KEY(trace,repo)) STRICT;
    `);
       // Older ledgers did not distinguish imports from live posts. Deny reads
@@ -124,10 +125,18 @@ export class Sources {
       throw new Denied('rate limited');
     this.#db.prepare('INSERT INTO searches VALUES(?)').run(now);
   }
-  // Ten issues filed or edited an hour, whoever asks.
+  // What the smart model cost in the last 24 hours, in US dollars.
+  spent(now = Date.now()) {
+    this.#db.prepare('DELETE FROM spending WHERE time<=?').run(now - 86_400_000);
+    return Number(this.#db.prepare('SELECT total(usd) AS usd FROM spending').get()?.usd);
+  }
+  spend(usd: number, now = Date.now()) {
+    this.#db.prepare('INSERT INTO spending VALUES(?,?)').run(now, usd);
+  }
+  // Thirty issues filed or edited an hour, whoever asks.
   takeIssueChange(now = Date.now()) {
     this.#db.prepare('DELETE FROM issue_changes WHERE time<=?').run(now - 3600_000);
-    if (Number(this.#db.prepare('SELECT count(*) AS n FROM issue_changes').get()?.n) >= 10)
+    if (Number(this.#db.prepare('SELECT count(*) AS n FROM issue_changes').get()?.n) >= 30)
       throw new Denied('rate limited');
     this.#db.prepare('INSERT INTO issue_changes VALUES(?)').run(now);
   }

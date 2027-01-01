@@ -22,6 +22,7 @@ const defaults: Record<string, string> = {
   SCHEDULES: 'false',
   TIMEZONE: 'UTC',
   AUDIT_DAYS: '30',
+  DAILY_BUDGET_USD: '20',
 };
 // An issue for a missing, redirected, linked, foreign or non-private path.
 export function checkPrivate(path: string, kind: 'directory' | 'file'): string | undefined {
@@ -174,6 +175,10 @@ export function readiness(mode: Mode, config: Record<string, string>): string[] 
   const days = get('AUDIT_DAYS');
   if (!/^\d+$/.test(days) || +days < 1 || +days > 3650)
     add(`Set AUDIT_DAYS in ${file} to a whole number of days from 1 to 3650.`);
+  // Mirrors parseBudget in src/shared/presets.ts.
+  const budget = get('DAILY_BUDGET_USD');
+  if (!/^\d+(?:\.\d+)?$/.test(budget) || +budget > 1000)
+    add(`Set DAILY_BUDGET_USD in ${file} to US dollars from 0 to 1000, where 0 means no cap.`);
 
   // Mirrors the gate's startup check, so a missing key is reported before Docker runs.
   const required = new Set([get('SMART_PROVIDER'), get('QUICK_PROVIDER')]);

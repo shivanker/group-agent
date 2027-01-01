@@ -40,6 +40,7 @@ type Reason =
   | 'unsupported response'
   | 'response too large'
   | 'rate limited'
+  | 'daily budget used up'
   | 'search disabled'
   | 'page reading disabled'
   | 'provider disabled'

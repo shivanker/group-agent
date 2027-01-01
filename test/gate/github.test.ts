@@ -205,20 +205,29 @@ test('pages through a text file, lists a directory and reports what is missing',
       { type: 'dir', name: 'lib', path: 'src/lib', size: 0 },
     ],
   });
-  const ask = (request: object) =>
+  const ask = (request: object, room?: number) =>
     wire(
       github(
         policy,
         newTrace(),
         githubRequest.parse({ repo: 'acme/widgets', query: 'file', ...request }),
+        room,
       ),
     ) as Promise<Record<string, unknown>>;
 
-  const first = await ask({ path: 'src/long.ts' });
-  assert.deepEqual([first.lines, first.from, first.to], [900, 1, 400]);
-  const next = await ask({ path: 'src/long.ts', line: 401 });
-  assert.deepEqual([next.from, next.to], [401, 800]);
-  assert.match(String(next.text), /^line 401\nline 402\n[^]*\nline 800$/);
+  const whole = await ask({ path: 'src/long.ts' });
+  assert.deepEqual([whole.lines, whole.from, whole.to], [900, 1, 900]);
+  assert.equal(whole.text, lines.join('\n'));
+  // With less room the pages follow on without a gap, each as full as it can be.
+  const first = await ask({ path: 'src/long.ts' }, 4000);
+  const next = await ask({ path: 'src/long.ts', line: Number(first.to) + 1 }, 4000);
+  for (const page of [first, next]) {
+    const shown = lines.slice(Number(page.from) - 1, Number(page.to));
+    assert.equal(page.text, shown.join('\n'));
+    const size = JSON.stringify(page).length;
+    assert.ok(size <= 4000 && size > 3980, String(size));
+  }
+  assert.ok(Number(next.to) < 900);
   assert.equal((await ask({ path: 'src/long.ts', line: 5000 })).text, 'line 900');
   assert.equal((await ask({ path: 'logo.png' })).error, 'Not a text file.');
   assert.equal((await ask({ path: 'big.sql' })).error, 'Too large to read.');
@@ -232,7 +241,7 @@ test('pages through a text file, lists a directory and reports what is missing',
   assert.deepEqual(await ask({ path: 'gone.md' }), { error: 'Not found in acme/widgets.' });
 });
 
-test('a result fits what the core keeps, and the newest comments span two pages', async (t) => {
+test('a result fits the room of the caller, and the newest comments span two pages', async (t) => {
   const quoted = Array.from({ length: 300 }, () => '"'.repeat(100));
   const comments = Array.from({ length: 103 }, (_, i) => ({ body: 'comment ' + (i + 1) }));
   const { policy } = fixture(t, {
@@ -242,6 +251,14 @@ test('a result fits what the core keeps, and the newest comments span two pages'
       path: 'data.jsonl',
       size: 30_299,
       content: Buffer.from(quoted.join('\n')).toString('base64'),
+      encoding: 'base64',
+    },
+    '/repos/acme/widgets/contents/one-line.json': {
+      type: 'file',
+      name: 'one-line.json',
+      path: 'one-line.json',
+      size: 50_000,
+      content: Buffer.from('"'.repeat(50_000)).toString('base64'),
       encoding: 'base64',
     },
     '/repos/acme/widgets/contents/many': Array.from({ length: 900 }, (_, i) => ({
@@ -255,24 +272,47 @@ test('a result fits what the core keeps, and the newest comments span two pages'
       title: 'Busy',
       state: 'open',
       html_url: home + '/issues/5',
+      body: 'x'.repeat(5000),
       comments: comments.length,
+    },
+    '/repos/acme/widgets/commits/HEAD': {
+      ...commit,
+      files: Array.from({ length: 300 }, (_, i) => ({ filename: `src/generated/${i}.ts` })),
     },
     '/repos/acme/widgets/issues/5/comments': (url: URL) => {
       const page = Number(url.searchParams.get('page'));
       return comments.slice((page - 1) * 100, page * 100);
     },
   });
-  const ask = (request: object) =>
-    wire(github(policy, newTrace(), githubRequest.parse({ repo: 'acme/widgets', ...request })));
+  const ask = async (request: object, room?: number) => {
+    const query = githubRequest.parse({ repo: 'acme/widgets', ...request });
+    const result = await wire(github(policy, newTrace(), query, room));
+    assert.ok(JSON.stringify(result).length <= (room ?? 100_000));
+    return result;
+  };
 
   // Escaping doubles each quote. The lines reported are the lines delivered.
-  const file = await ask({ query: 'file', path: 'data.jsonl' });
-  assert.ok(JSON.stringify(file).length < 12_000);
+  const file = await ask({ query: 'file', path: 'data.jsonl' }, 12_000);
   assert.equal(file.text.split('\n').length, file.to);
-  assert.ok(file.to > 20 && file.to < 300);
-  const listing = await ask({ query: 'file', path: 'many' });
-  assert.ok(JSON.stringify(listing).length < 12_000);
+  assert.ok(file.to > 50 && file.to < 60);
+  assert.equal((await ask({ query: 'file', path: 'data.jsonl' })).to, 300);
+  // A line longer than the room ends in a mark.
+  const line = await ask({ query: 'file', path: 'one-line.json' }, 12_000);
+  assert.deepEqual([line.from, line.to], [1, 1]);
+  assert.match(line.text, /^"{5000,}…$/);
+  const listing = await ask({ query: 'file', path: 'many' }, 12_000);
+  assert.ok(listing.entries.length > 100);
   assert.equal(listing.entries.length + listing.more, 900);
+  assert.equal((await ask({ query: 'file', path: 'many' })).entries.length, 900);
+  // The files of a commit get two thirds, and the count tells how many there are.
+  const change = await ask({ query: 'commit' }, 12_000);
+  assert.ok(change.files.length > 50 && change.files.length < 300);
+  assert.ok(JSON.stringify(change.files).length <= 8001);
+  assert.equal(change.changedFiles, 300);
+  // Clipped rows can still exceed a small room.
+  const cut = await ask({ query: 'issue', number: 5 }, 1000);
+  assert.match(cut.cut, /^Cut to fit: the first \d+ of \d+ characters of the result\.$/);
+  assert.match(cut.result, /^\{"number":5,"title":"Busy"/);
   const issue = await ask({ query: 'issue', number: 5 });
   assert.deepEqual(
     issue.latestComments.map((item: { body: string }) => item.body),
@@ -464,13 +504,13 @@ test('changes the title, description or state of an issue and nothing else', asy
     assert.equal(issueChange.safeParse({ repo: 'a/b', number: 1, ...extra }).success, false);
 });
 
-test('issue changes stop at ten an hour, and a refusal by GitHub is said in words', async (t) => {
+test('issue changes stop at thirty an hour, and a refusal by GitHub is said in words', async (t) => {
   const { policy, sources, calls } = writable(t);
-  for (let n = 0; n < 10; n++)
+  for (let n = 0; n < 30; n++)
     await changeIssue(policy, newTrace(), { repo: 'acme/widgets', title: 'Issue ' + n });
-  const eleventh = { repo: 'acme/widgets', number: 3, state: 'closed' as const };
-  await assert.rejects(changeIssue(policy, newTrace(), eleventh), /rate limited/);
-  assert.equal(calls.filter((call) => call.method !== 'GET').length, 10);
+  const another = { repo: 'acme/widgets', number: 3, state: 'closed' as const };
+  await assert.rejects(changeIssue(policy, newTrace(), another), /rate limited/);
+  assert.equal(calls.filter((call) => call.method !== 'GET').length, 30);
   // The hour has passed.
   sources.takeIssueChange(Date.now() + 3600_001);
 

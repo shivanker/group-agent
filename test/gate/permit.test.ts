@@ -151,19 +151,24 @@ test('a refusal that stored no call says why, and an answer that cannot be read 
   await assert.rejects(requestApi({ ...policy, transport: down }, newTrace(), read));
 });
 
-test('a long answer is cut to what the loop keeps, with a note before it', async (t) => {
+test('a long answer is cut to the room of the caller, with a note before it', async (t) => {
   const long = 'HTTP 200\n\n' + '"quoted"\n'.repeat(60_000);
   const permit = fakePermit(() => toolResult(long, { id, status: 'succeeded' }));
   const { policy } = policyFor(t, permit.transport);
-  const { text } = await requestApi(policy, newTrace(), read);
-  const [note, ...rest] = text.split('\n');
-  const shown = rest.join('\n');
-  assert.equal(
-    note,
-    `[Cut to fit: these are the first ${shown.length} of ${long.length} characters. Ask for less at a time to see the rest.]`,
-  );
-  assert.ok(long.startsWith(shown) && shown.length > 5000);
-  assert.ok(JSON.stringify(text).length < 11_200);
+  for (const [room, answer] of [
+    [100_000, await requestApi(policy, newTrace(), read)],
+    [12_000, await requestApi(policy, newTrace(), read, 12_000)],
+    [1000, await checkApi(policy, newTrace(), { id, ...read }, 1000)],
+  ] as const) {
+    const [note, ...rest] = answer.text.split('\n');
+    const shown = rest.join('\n');
+    assert.equal(
+      note,
+      `[Cut to fit: these are the first ${shown.length} of ${long.length} characters. Ask for less at a time to see the rest.]`,
+    );
+    assert.ok(long.startsWith(shown) && shown.length > room / 2);
+    assert.ok(JSON.stringify(answer).length <= room);
+  }
 });
 
 test('the core can name a connection and a request but no other tool, address or credential field', () => {

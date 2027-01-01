@@ -1,17 +1,42 @@
 import { z } from 'zod';
+import { callTimeoutMs } from '../shared/gateway.ts';
 import type { Completion, ModelClient, ModelFile, Transcript } from '../shared/models.ts';
-import { nativeVideoLimit, type Model, type Presets } from '../shared/presets.ts';
+import {
+  costOf,
+  nativeVideoLimit,
+  type Model,
+  type Presets,
+  type Tokens,
+} from '../shared/presets.ts';
 import { Audit, Denied } from './audit.ts';
 import { send, type Transport } from './network.ts';
+import type { Sources } from './sources.ts';
 
 type Config = {
   audit: Audit;
   presets: Presets;
   keys: Partial<Record<Model['provider'], string>>;
+  /** What the smart model may cost in 24 hours, and the ledger that counts it. Absent for no cap. */
+  budget?: { usd: number; sources: Sources };
   transport?: Transport;
 };
-// About what a model writes before the 90-second timeout. A longer reply is lost either way.
-const maxOutput = 10_000;
+// Reasoning counts too. A reply that is still being written at the timeout is lost either way.
+const maxOutput = 32_000;
+// GPT-5.6 and later cache a prompt up to the marks in it, and charge more for what they write
+// there. Any other model could refuse a mark. See docs/models.md.
+const marksCache = new Set([
+  'gpt-6.3-astra',
+  'gpt-6.2-astra',
+  'gpt-6.2-sol',
+  'gpt-6.1-sol',
+  'gpt-6.1-terra',
+  'gpt-6-astra',
+  'gpt-6-sol',
+  'gpt-6-luna',
+  'gpt-5.6-sol',
+  'gpt-5.6-terra',
+  'gpt-5.6-luna',
+]);
 type Operation = 'complete' | 'transcribe' | 'embed' | 'upload' | 'remove';
 type RequestBody = { type: string; body: Buffer };
 const json = (value: unknown): RequestBody => ({
@@ -55,6 +80,54 @@ function blocks(file: ModelFile, vendor: Model['provider']) {
     : { type: 'input_image', image_url: source };
 }
 
+// The pieces of a prompt between its cuts. Joined, they are the prompt.
+function pieces(prompt: string, cuts: number[]) {
+  const starts = [0, ...cuts];
+  const ends = [...cuts, prompt.length];
+  if (cuts.length && ends.some((end, i) => end <= starts[i]!))
+    throw new Denied('invalid operation');
+  return ends.map((end, i) => prompt.slice(starts[i], end));
+}
+
+const count = z
+  .number()
+  .nullish()
+  .transform((n) => n ?? 0);
+const claudeUsage = z.object({
+  usage: z.object({
+    input_tokens: z.number(),
+    cache_read_input_tokens: count,
+    cache_creation_input_tokens: count,
+    output_tokens: z.number(),
+  }),
+});
+const openaiUsage = z.object({
+  usage: z.object({
+    input_tokens: z.number(),
+    input_tokens_details: z.object({ cached_tokens: count, cache_write_tokens: count }).nullish(),
+    output_tokens: z.number(),
+  }),
+});
+// Claude reports cached input apart from the rest. OpenAI includes it in the input total.
+function tokens(raw: unknown, vendor: Model['provider']): Tokens | undefined {
+  if (vendor === 'anthropic') {
+    const usage = claudeUsage.safeParse(raw).data?.usage;
+    return (
+      usage && {
+        input: usage.input_tokens,
+        read: usage.cache_read_input_tokens,
+        write: usage.cache_creation_input_tokens,
+        output: usage.output_tokens,
+      }
+    );
+  }
+  const usage = openaiUsage.safeParse(raw).data?.usage;
+  if (!usage) return;
+  const read = usage.input_tokens_details?.cached_tokens ?? 0;
+  const write = usage.input_tokens_details?.cache_write_tokens ?? 0;
+  return { input: usage.input_tokens - read - write, read, write, output: usage.output_tokens };
+}
+
 const part = z.object({ type: z.string(), text: z.string().optional() });
 const messages = z.object({ content: z.array(part), stop_reason: z.string().nullish() });
 const responses = z.object({
@@ -94,13 +167,14 @@ export function validateKeys(presets: Presets, keys: Config['keys']) {
 // No caller-controlled endpoint, request headers, provider body or tools. Only
 // the configured video path can attach a server tool, scoped to one upload.
 export function providers(config: Config, trace: string): ModelClient {
-  const { presets, keys, audit, transport = send } = config;
+  const { presets, keys, audit, budget, transport = send } = config;
   async function api<T>(
     model: Model,
     operation: Operation,
     path: string,
     body: RequestBody | undefined,
     decode: (raw: unknown) => T,
+    timeoutMs?: number,
   ) {
     const vendor = model.provider;
     const url = new URL(
@@ -117,17 +191,31 @@ export function providers(config: Config, trace: string): ModelClient {
             ? { 'x-api-key': key, 'anthropic-version': '2023-06-01' }
             : { authorization: 'Bearer ' + key };
         if (body) headers['content-type'] = body.type;
-        const result = await transport({ url, method, headers, body: body?.body }, progress);
+        const result = await transport(
+          { url, method, headers, body: body?.body, timeoutMs },
+          progress,
+        );
         if (result.status < 200 || result.status >= 300) throw new Error('Provider request failed');
         return decode(JSON.parse(result.body.toString('utf8')));
       },
     );
   }
 
-  async function complete({ role, prompt, system, files = [] }: Completion) {
+  async function complete({
+    role,
+    prompt,
+    system,
+    files = [],
+    cuts = [],
+    timeoutMs = callTimeoutMs,
+  }: Completion) {
     const model = presets[role];
     const vendor = model.provider;
     const isOpenAI = vendor === 'openai';
+    const text = (value: string) => ({ type: isOpenAI ? 'input_text' : 'text', text: value });
+    const split = pieces(prompt, cuts);
+    const counted = role === 'smart' ? budget : undefined;
+    if (counted && counted.sources.spent() >= counted.usd) throw new Denied('daily budget used up');
     const video = files.find((file) => file.mime.startsWith('video/'));
     const content: unknown[] = [];
     let uploaded: string | undefined;
@@ -157,16 +245,28 @@ export function providers(config: Config, trace: string): ModelClient {
           'expires_after[seconds]': '3600',
         }),
         (raw) => z.object({ id: z.string().regex(/^file-[A-Za-z0-9_-]{1,192}$/) }).parse(raw).id,
+        callTimeoutMs,
       );
       content.push({ type: 'input_video_reference', execution: 'server', file_id: uploaded });
     }
     try {
       for (const file of files) {
         if (file === video) continue;
-        if (file.label) content.push({ type: isOpenAI ? 'input_text' : 'text', text: file.label });
+        if (file.label) content.push(text(file.label));
         content.push(blocks(file, vendor));
       }
-      content.push({ type: isOpenAI ? 'input_text' : 'text', text: prompt });
+      // The video tool reads in steps and may use the cache in between, so leave that to OpenAI.
+      const marks = !isOpenAI || (marksCache.has(model.id) && !uploaded);
+      const mark = isOpenAI
+        ? { prompt_cache_breakpoint: { mode: 'explicit' } }
+        : { cache_control: { type: 'ephemeral' } };
+      const parts = marks ? split : [prompt];
+      // Both providers write at most four marks. OpenAI looks for earlier text only at a mark,
+      // so use them all. Claude looks back from one over 20 blocks, and the system prompt has one.
+      const first = parts.length - 1 - (isOpenAI ? 4 : 2);
+      parts.forEach((piece, i) =>
+        content.push({ ...text(piece), ...(i >= first && i < parts.length - 1 && mark) }),
+      );
       const input = [{ role: 'user', content }];
       const payload = isOpenAI
         ? {
@@ -175,11 +275,13 @@ export function providers(config: Config, trace: string): ModelClient {
             instructions: system,
             input,
             max_output_tokens: maxOutput,
+            // Without a mark this writes nothing to the cache, which no later call would read.
+            ...(marks && { prompt_cache_options: { mode: 'explicit' } }),
             ...(uploaded ? { tools: [{ type: 'video_read', execution: 'server' }] } : {}),
           }
         : {
             model: model.id,
-            system,
+            system: cuts.length ? [{ ...text(system), ...mark }] : system,
             messages: input,
             max_tokens: maxOutput,
             ...(model.effort && { output_config: { effort: model.effort } }),
@@ -189,7 +291,13 @@ export function providers(config: Config, trace: string): ModelClient {
         'complete',
         isOpenAI ? 'responses' : 'messages',
         json(payload),
-        (raw) => answer(raw, vendor),
+        (raw) => {
+          // An incomplete reply is billed too, so count it before it is rejected.
+          const used = counted && tokens(raw, vendor);
+          if (used) counted.sources.spend(costOf(model.id, used));
+          return answer(raw, vendor);
+        },
+        timeoutMs,
       );
     } finally {
       // A cleanup failure is audited. Do not repeat an otherwise successful
@@ -216,6 +324,7 @@ export function providers(config: Config, trace: string): ModelClient {
       'audio/transcriptions',
       await multipart({ mime, data }, 'audio.mp3', fields),
       (raw) => transcript.parse(raw),
+      callTimeoutMs,
     );
   }
 

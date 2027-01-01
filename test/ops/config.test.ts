@@ -75,6 +75,11 @@ test('a prepared demo is ready and passes on only known settings', { skip }, (t)
   assert.equal(config.NODE_OPTIONS, undefined);
   assert.equal(config.VIEWER_SERVE_ORIGIN, 'https://box.tail1.ts.net:4663');
   assert.deepEqual(check(), []);
+  // Blank stands for the default, 0 for no cap.
+  for (const DAILY_BUDGET_USD of ['', '0', '12.50', '1000']) {
+    env({ DAILY_BUDGET_USD });
+    assert.deepEqual(check(), []);
+  }
   env({ WHATSAPP_TRANSPORT: 'gowa' });
   assert.throws(() => readConfig('demo'), /GOWA is live only/);
 });
@@ -185,6 +190,7 @@ test('readiness reports invalid settings and unsafe storage without values', { s
     SMART_PROVIDER: 'gemini',
     QUICK_MODEL: '../model',
     AUDIT_DAYS: '0',
+    DAILY_BUDGET_USD: '1001',
   });
   write('operator', secret.toUpperCase());
   write('members', '');
@@ -202,6 +208,7 @@ test('readiness reports invalid settings and unsafe storage without values', { s
     /SMART_PROVIDER/,
     /QUICK_MODEL/,
     /AUDIT_DAYS/,
+    /DAILY_BUDGET_USD in \.env\.demo to US dollars from 0 to 1000/,
     /secrets\/demo\/operator must hold/,
     /secrets\/demo\/members must hold/,
     /Unsafe data\/demo\/ipc\/gate-core/,
@@ -210,7 +217,7 @@ test('readiness reports invalid settings and unsafe storage without values', { s
     /Missing secrets\/demo\/anthropic/,
   ])
     assert.equal(issues.filter((issue) => pattern.test(issue)).length, 1, String(pattern));
-  assert.equal(issues.length, 13);
+  assert.equal(issues.length, 14);
   assert.doesNotMatch(
     issues.join(),
     new RegExp(`${secret}|yes|gemini|Mars|\\.\\./model|${tmpdir()}`, 'i'),
