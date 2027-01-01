@@ -4,8 +4,15 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, beforeEach, describe, test } from 'node:test';
-import { enrichAttachment, frameTimes, limits, MediaError } from '../../src/core/media/index.ts';
+import {
+  enrichAttachment,
+  frameCount,
+  limits,
+  MediaError,
+  thin,
+} from '../../src/core/media/index.ts';
 import type { Attachment } from '../../src/shared/event.ts';
+import { maxCallTimeoutMs, maxPrompt } from '../../src/shared/gateway.ts';
 import type { Completion, ModelClient, Transcript } from '../../src/shared/models.ts';
 
 const base = mkdtempSync(join(tmpdir(), 'group-agent-media-test-'));
@@ -36,6 +43,10 @@ before(() => {
     voice: ffmpeg('voice.ogg', [...tone, '-t', '2', '-c:a', 'libopus']),
     video: ffmpeg('video.mp4', [...picture, ...tone, '-t', '3', ...x264, '-c:a', 'aac']),
     silent: ffmpeg('silent.mp4', [...picture, '-t', '5', ...x264]),
+    talk: ffmpeg('talk.mp4', [
+      ...['-f', 'lavfi', '-i', 'testsrc=size=64x48:rate=4'],
+      ...[...tone, '-t', '20', ...x264, '-c:a', 'aac'],
+    ]),
     webm: ffmpeg('video.webm', [...picture, '-t', '1', '-c:v', 'libvpx', '-b:v', '200k']),
   };
   media.cover = ffmpeg('cover.m4a', [
@@ -57,7 +68,8 @@ beforeEach(() => {
   assert.deepEqual(readdirSync(scratch), [], 'previous test left temporary files');
 });
 
-type StubOptions = { reply?: string; transcript?: Transcript; fail?: boolean };
+// Replies are given in order, and the last one is repeated.
+type StubOptions = { reply?: string | string[]; transcript?: Transcript; fail?: boolean };
 
 function stub(options: StubOptions = {}) {
   const completions: Completion[] = [];
@@ -66,7 +78,8 @@ function stub(options: StubOptions = {}) {
     async complete(request) {
       completions.push(request);
       if (options.fail) throw new Error('provider unavailable');
-      return options.reply ?? 'A test pattern with coloured bars.';
+      const replies = [options.reply ?? 'A test pattern with coloured bars.'].flat();
+      return replies[Math.min(completions.length, replies.length) - 1]!;
     },
     async transcribe(data, mime) {
       transcriptions.push({ data, mime });
@@ -220,6 +233,33 @@ describe('audio', () => {
     assert.equal(result.text, '(no speech detected)');
   });
 
+  test('a long transcript is kept whole', async () => {
+    const segments = Array.from({ length: 5000 }, (_, i) => ({
+      start: i,
+      end: i + 1,
+      text: `Sentence number ${i}.`,
+    }));
+    const { client } = stub({ transcript: { text: '', segments } });
+    const voice = attachment('audio', 'audio/ogg');
+    const result = await enrichAttachment(voice, media.voice!, client, 0);
+    assert.equal(result.text.split('\n').length, 5000);
+    assert.ok(result.text.endsWith('[1:23:19] Sentence number 4999.'));
+
+    const plain = 'word '.repeat(20_000).trim();
+    const { client: other } = stub({ transcript: { text: plain } });
+    assert.equal((await enrichAttachment(voice, media.voice!, other, 0)).text, plain);
+  });
+
+  test('the longest recording fits the output cap and the provider', async () => {
+    const { client, transcriptions } = stub();
+    await enrichAttachment(attachment('audio', 'audio/mp4'), media.talk!, client, 0);
+    const longest = (transcriptions[0]!.data.length / 20) * limits.maxMediaSeconds;
+    assert.equal(limits.maxMediaSeconds, 3600);
+    assert.ok(longest > 14_000_000, 'the whole clip was converted');
+    assert.ok(longest < limits.maxAudioBytes);
+    assert.ok(limits.maxAudioBytes < 25_000_000);
+  });
+
   test('random bytes are refused as malformed', async () => {
     const { client, transcriptions } = stub();
     const junk = Buffer.from(Array.from({ length: 4096 }, (_, i) => (i * 7919) % 256));
@@ -272,24 +312,88 @@ describe('video', () => {
     assert.equal(result.path, 'video-frames-transcript');
     assert.equal(transcriptions.length, 1);
     assert.equal(transcriptions[0]?.mime, 'audio/mpeg');
+    // Too short for a choice: these frames are already half a second apart.
+    assert.equal(completions.length, 1);
     const files = completions[0]?.files ?? [];
-    assert.equal(files.length, 2);
-    assert.deepEqual(
-      files.map((f) => f.label),
-      ['frame at 0:00', 'frame at 0:02'],
-    );
+    assert.equal(files.length, 6);
+    assert.equal(files[0]?.label, 'frame at 0:00');
+    assert.equal(files[5]?.label, 'frame at 0:02');
     for (const file of files) {
       assert.equal(file.mime, 'image/jpeg');
       assert.deepEqual([...file.data.subarray(0, 3)], [0xff, 0xd8, 0xff]);
     }
     assert.match(completions[0]?.prompt ?? '', /<<<transcript\n\[0:00\] Let us release/);
-    assert.match(result.text, /^Video, 0:03 long\. Frames sampled at 0:00, 0:02\./);
+    assert.match(result.text, /^Video, 0:03 long\. Described from 6 frames, about 0\.5 s apart\./);
     assert.match(result.text, /Visual description:\nColour bars at 0:00\./);
     assert.match(
       result.text,
       /Transcript:\n\[0:00\] Let us release on Friday\.\n\[0:01\] Actually/,
     );
     assertClean();
+  });
+
+  test('the model sees a few frames and picks how many describe the video', async () => {
+    const { client, completions } = stub({
+      reply: ['```json\n{"seconds_per_frame":1.25}\n```', 'A counter runs.'],
+    });
+    const result = await enrichAttachment(attachment('video', 'video/mp4'), media.talk!, client, 0);
+    const [look, describing] = completions;
+    assert.equal(completions.length, 2);
+    assert.equal(look?.role, 'quick');
+    assert.match(look?.system ?? '', /untrusted/);
+    assert.equal(look?.files?.length, 8);
+    assert.match(look?.prompt ?? '', /8 frames, about 2\.5 s apart, of a video \(length 0:20\)/);
+    assert.match(look?.prompt ?? '', /from 0\.5 to 2\.5,/);
+    assert.match(look?.prompt ?? '', /<<<transcript\n\[0:00\] Let us release/);
+    assert.equal(describing?.role, 'quick');
+    assert.equal(describing?.files?.length, 16);
+    assert.equal(describing?.files?.[15]?.label, 'frame at 0:19');
+    assert.equal(describing?.timeoutMs, maxCallTimeoutMs);
+    assert.match(result.text, /^Video, 0:20 long\. Described from 16 frames, about 1\.3 s apart\./);
+    assert.match(result.text, /Visual description:\nA counter runs\./);
+    assertClean();
+  });
+
+  test('a choice that cannot be read gives an even spread of 32 frames', async () => {
+    const unreadable = ['Many frames, please.', '{"seconds_per_frame":0}'];
+    await Promise.all(
+      unreadable.map(async (reply) => {
+        const { client, completions } = stub({ reply: [reply, 'A counter runs.'] });
+        const video = attachment('video', 'video/mp4');
+        await enrichAttachment(video, media.talk!, client, 0, false);
+        assert.equal(completions[1]?.files?.length, 32);
+      }),
+    );
+  });
+
+  test('a provider error during the first look is thrown, so that the job is retried', async () => {
+    const { client, completions } = stub({ fail: true });
+    await assert.rejects(
+      enrichAttachment(attachment('video', 'video/mp4'), media.talk!, client, 0),
+      /provider unavailable/,
+    );
+    assert.equal(completions.length, 1);
+    assertClean();
+  });
+
+  test('speech in a video is kept whole, and only its prompt and description are capped', async () => {
+    const speech = 'word '.repeat(80_000).trim();
+    const { client, completions } = stub({
+      reply: 'x'.repeat(limits.maxTextChars * 2),
+      transcript: { text: speech },
+    });
+    const result = await enrichAttachment(
+      attachment('video', 'video/mp4'),
+      media.video!,
+      client,
+      0,
+    );
+    assert.ok(completions[0]!.prompt.length < maxPrompt);
+    assert.match(completions[0]!.prompt, /\[truncated\]\ntranscript>>>$/);
+    const [before, after] = result.text.split('\n\nTranscript:\n');
+    assert.equal(after, speech);
+    assert.ok(before!.endsWith('[truncated]'));
+    assert.ok(before!.length > 12_000 && before!.length < 12_200);
   });
 
   test('a video larger than the native limit falls back to frames', async () => {
@@ -336,7 +440,9 @@ describe('video', () => {
   });
 
   test('a video without audio is described from frames alone', async () => {
-    const { client, completions, transcriptions } = stub();
+    const { client, completions, transcriptions } = stub({
+      reply: ['{"seconds_per_frame":60}', 'A test pattern.'],
+    });
     const result = await enrichAttachment(
       attachment('video', 'video/mp4'),
       media.silent!,
@@ -345,8 +451,9 @@ describe('video', () => {
     );
     assert.equal(result.path, 'video-frames');
     assert.equal(transcriptions.length, 0);
-    assert.equal(completions[0]?.files?.length, 3);
-    assert.match(completions[0]?.prompt ?? '', /no audio track/);
+    // Never fewer frames than the first look.
+    assert.equal(completions[1]?.files?.length, 8);
+    assert.match(completions[1]?.prompt ?? '', /no audio track/);
     assert.match(result.text, /The video has no audio track\.$/);
   });
 
@@ -436,11 +543,28 @@ describe('untrusted input', () => {
   });
 });
 
-test('frames are spread over the video and capped', () => {
-  assert.deepEqual(frameTimes(undefined), [0]);
-  assert.deepEqual(frameTimes(1), [0.5]);
-  assert.deepEqual(frameTimes(3), [0.75, 2.25]);
-  const long = frameTimes(10 * 3600);
-  assert.equal(long.length, limits.maxFrames);
-  assert.ok(long.every((t) => t < limits.maxMediaSeconds));
+test('the number of frames follows the choice within its bounds', () => {
+  assert.equal(frameCount(600, 5), 120);
+  assert.equal(frameCount(3600, 1), 200);
+  assert.equal(frameCount(3600, 3600), 8);
+  assert.equal(frameCount(3600), 32);
+  // Half a second apart at the closest.
+  assert.equal(frameCount(30, 0.1), 60);
+  assert.equal(frameCount(2, 10), 4);
+  assert.equal(frameCount(0.2, 1), 1);
+});
+
+test('frames that are too large together are thinned out evenly', () => {
+  const frames = Array.from({ length: 200 }, (_, i) => ({
+    mime: 'image/jpeg',
+    data: Buffer.alloc(200 * 1024),
+    label: String(i),
+  }));
+  assert.equal(thin(frames.slice(0, 100)).length, 100);
+  const kept = thin(frames);
+  assert.equal(kept.length, 102);
+  assert.ok(kept.reduce((sum, { data }) => sum + data.length, 0) <= limits.maxFramesBytes);
+  const gaps = kept.slice(1).map((frame, i) => Number(frame.label) - Number(kept[i]!.label));
+  assert.ok(gaps.every((gap) => gap === 1 || gap === 2));
+  assert.equal(kept.at(-1)?.label, '199');
 });

@@ -26,7 +26,10 @@ export interface ExportResult {
   names: Map<string, string>;
 }
 
-/** Largest exported media file an import attaches. It must fit the core's 64 MiB scratch space. */
+/**
+ * Largest exported media file an import attaches, and the largest recording or video that is
+ * processed. It must fit the core's 64 MiB scratch space.
+ */
 export const maxImportMedia = 56 * 1024 * 1024;
 
 export function validOffset(minutes: number) {

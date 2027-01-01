@@ -1,5 +1,4 @@
 import type { Transcript } from '../../shared/models.ts';
-import { limits } from './limits.ts';
 
 /** `m:ss`, or `h:mm:ss` from one hour. */
 export function formatTimestamp(seconds: number): string {
@@ -30,11 +29,9 @@ export function truncate(text: string, max: number): string {
 }
 
 /** One `[m:ss] text` line per segment, or the plain text when there are no usable segments. */
-export function formatTranscript(transcript: Transcript, max: number): string {
+export function formatTranscript(transcript: Transcript): string {
   const lines = (transcript.segments ?? [])
-    .slice(0, limits.maxSegments)
     .filter((s) => Number.isFinite(s.start) && typeof s.text === 'string' && clean(s.text))
     .map((s) => `[${formatTimestamp(s.start)}] ${clean(s.text).replace(/\s*\n\s*/g, ' ')}`);
-  const text = lines.length > 0 ? lines.join('\n') : clean(transcript.text ?? '');
-  return truncate(text, max);
+  return lines.length > 0 ? lines.join('\n') : clean(transcript.text ?? '');
 }
