@@ -10,6 +10,7 @@ import {
 import type { ChatEvent } from '../../../src/shared/event.ts';
 import { listenLocal, readBytes, RpcError, type Endpoint } from '../../../src/shared/rpc.ts';
 import { forward, messages, openState, replyWindowMs, user } from '../../../src/transport/queue.ts';
+import { reactions } from '../../../src/transport/reactions.ts';
 import { gowaClient, readMedia } from './client.ts';
 import { normalize, type MediaRef } from './normalize.ts';
 
@@ -20,6 +21,7 @@ type Options = Parameters<typeof gowaClient>[0] & {
   mode: 'intake' | 'live';
   /** Also post messages that answer no tag, such as one a member planned. Off by default. */
   schedules?: boolean;
+  maxMediaBytes: number;
   dataDir: string;
   mediaDir: string;
   core: Endpoint;
@@ -36,6 +38,7 @@ export async function startGowa(options: Options) {
   let db: ReturnType<typeof openState> | undefined;
   let queue: ReturnType<typeof messages<MediaRef>>;
   let outbox: ReturnType<typeof forward> | undefined;
+  let eyes: ReturnType<typeof reactions> | undefined;
   let stopping = false;
 
   function restrict(event: ChatEvent) {
@@ -77,20 +80,24 @@ export async function startGowa(options: Options) {
       prepareReply: ready,
       async reply(handle, text) {
         await ready(handle);
-        await send(text, queue.consume(handle).id);
+        const { id } = queue.consume(handle);
+        await send(text, id).finally(() => eyes?.wake(id));
+      },
+      async react(handle, on) {
+        eyes?.set(handle, on);
       },
       ...(options.schedules && {
-        async post(text: string, trace: string, quotedId?: string) {
+        async post(text: string, trace: string, quotedId?: string, scheduled?: boolean) {
           if (mode !== 'live') throw new InvalidCapability();
           if (!outbox || stopping || !(await client.ready()) || stopping)
             throw new AdapterUnavailable();
-          await send(text, queue.claimPost(trace, quotedId)?.id);
+          await send(text, queue.claimPost(trace, quotedId, scheduled)?.id);
         },
       }),
       async media(handle) {
         if (mode !== 'live') throw new InvalidCapability();
         if (!outbox || stopping) throw new AdapterUnavailable();
-        const bytes = await readMedia(options.mediaDir, queue.media(handle));
+        const bytes = await readMedia(options.mediaDir, queue.media(handle), options.maxMediaBytes);
         queue.media(handle); // An edit or revoke may have arrived during the read.
         return bytes;
       },
@@ -137,6 +144,7 @@ export async function startGowa(options: Options) {
   async function close() {
     stopping = true;
     outbox?.stop();
+    eyes?.stop();
     if (webhook.listening) await new Promise<void>((resolve) => webhook.close(() => resolve()));
     await new Promise<void>((resolve) => rpc.close(() => resolve()));
     db?.close();
@@ -156,10 +164,16 @@ export async function startGowa(options: Options) {
       // An intake backlog can contain text that was already edited or
       // revoked. Only the latest revision should reach the gate and core.
       const current = db.prepare('SELECT event FROM current WHERE id=?');
+      const shown = reactions(db, {
+        send: ({ id }, emoji) => client.react(id, emoji),
+        ready: client.ready,
+      });
+      eyes = shown;
       outbox = forward(queue, async (event) => {
         if (current.get(event.messageId)?.event !== event.eventId) return;
         restrict(event);
         await deliver(event);
+        shown.delivered(event);
       });
       outbox.wake();
     }

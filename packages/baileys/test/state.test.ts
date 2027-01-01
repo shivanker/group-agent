@@ -363,7 +363,7 @@ test('an issued reply expires even if the worker was offline', (t) => {
   );
 });
 
-test('a planned message is accepted once per trace, capped by the hour and quotes only a message this group still has', (t) => {
+test('a posted message is accepted once per trace, and only scheduled ones are capped by the hour', (t) => {
   const dir = temp(t);
   let db = openState(dir, group);
   t.after(() => db.close());
@@ -372,22 +372,46 @@ test('a planned message is accepted once per trace, capped by the hour and quote
   queue.accept(request);
   const now = request.event.timestamp;
   const trace = (n: number) => n.toString(16).padStart(32, '0');
-  assert.deepEqual(queue.claimPost(trace(0), 'msg', now), { id: 'msg', participant: '33@lid' });
-  assert.equal(queue.claimPost(trace(1), 'unknown', now), undefined);
-  assert.equal(queue.claimPost(trace(2), undefined, now), undefined);
-  assert.throws(() => queue.claimPost(trace(0), 'msg', now), InvalidCapability);
+  const post = (n: number, quotedId?: string, time = now, scheduled = true) =>
+    queue.claimPost(trace(n), quotedId, scheduled, time);
+  assert.deepEqual(post(0, 'msg'), { id: 'msg', participant: '33@lid' });
+  assert.equal(post(1, 'unknown'), undefined);
+  assert.equal(post(2), undefined);
+  assert.throws(() => post(0, 'msg'), InvalidCapability);
   // Nothing is posted for a deleted request, and the refusal spends no trace.
   queue.accept(normalize(group, me, deletion({ ...key, fromMe: false }), 'live')!);
-  assert.throws(() => queue.claimPost(trace(3), 'msg', now), InvalidCapability);
-  assert.equal(queue.claimPost(trace(3), undefined, now), undefined);
+  assert.throws(() => post(3, 'msg'), InvalidCapability);
+  assert.equal(post(3), undefined);
   // A spent trace stays spent across a restart.
   db.close();
   db = openState(dir, group);
   queue = messages(db, group);
-  assert.throws(() => queue.claimPost(trace(3), undefined, now), InvalidCapability);
+  assert.throws(() => post(3), InvalidCapability);
 
-  for (let n = 4; n < postsPerHour; n++) queue.claimPost(trace(n), undefined, now);
-  assert.throws(() => queue.claimPost(trace(100), undefined, now + 3_599_000), Throttled);
+  // The outcome of an API request neither fills the hour nor is stopped by a full one.
+  for (let n = 200; n < 200 + postsPerHour; n++) post(n, undefined, now, false);
+  for (let n = 4; n < postsPerHour; n++) post(n);
+  assert.throws(() => post(100, undefined, now + 3_599_000), Throttled);
+  assert.equal(queue.claimPost(trace(300), undefined, undefined, now), undefined);
+  assert.throws(() => post(300, undefined, now, false), InvalidCapability);
   // A refused message spends nothing, so it can go out once the hour has passed.
-  assert.equal(queue.claimPost(trace(100), undefined, now + 3_600_000), undefined);
+  assert.equal(post(100, undefined, now + 3_600_000), undefined);
+});
+
+test('a store from before outcomes were told apart keeps its posts and counts them', (t) => {
+  const dir = temp(t);
+  let db = openState(dir, group);
+  db.exec(
+    'DROP TABLE posts; CREATE TABLE posts (trace TEXT PRIMARY KEY, timestamp INTEGER NOT NULL) STRICT',
+  );
+  const now = Date.now();
+  for (let n = 0; n < postsPerHour; n++)
+    db.prepare('INSERT INTO posts(trace,timestamp) VALUES(?,?)').run('old' + n, now);
+  db.close();
+  db = openState(dir, group);
+  t.after(() => db.close());
+  const queue = messages(db, group);
+  assert.throws(() => queue.claimPost('old1', undefined, false, now), InvalidCapability);
+  assert.throws(() => queue.claimPost('new', undefined, true, now), Throttled);
+  assert.equal(queue.claimPost('new', undefined, false, now), undefined);
 });

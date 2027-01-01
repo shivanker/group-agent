@@ -89,8 +89,18 @@ export function openState(
         seq INTEGER PRIMARY KEY, event TEXT UNIQUE NOT NULL, payload TEXT NOT NULL
       ) STRICT;
       CREATE TABLE IF NOT EXISTS sent (id TEXT PRIMARY KEY) STRICT;
-      CREATE TABLE IF NOT EXISTS posts (trace TEXT PRIMARY KEY, timestamp INTEGER NOT NULL) STRICT;
+      CREATE TABLE IF NOT EXISTS posts (
+        trace TEXT PRIMARY KEY, timestamp INTEGER NOT NULL, scheduled INTEGER NOT NULL DEFAULT 1
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS reactions (
+        id TEXT PRIMARY KEY, handle TEXT NOT NULL, wanted INTEGER NOT NULL DEFAULT 1,
+        shown INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0
+      ) STRICT;
     `);
+    // Before this column, every post counted toward the hourly limit.
+    const columns = db.prepare('PRAGMA table_info(posts)').all();
+    if (!columns.some((column) => column.name === 'scheduled'))
+      db.exec('ALTER TABLE posts ADD COLUMN scheduled INTEGER NOT NULL DEFAULT 1');
     db.prepare('INSERT OR IGNORE INTO account(singleton,group_id) VALUES(1,?)').run(groupId);
     if (db.prepare('SELECT group_id FROM account').get()?.group_id !== groupId)
       throw new Error('WhatsApp state belongs to a different group');
@@ -101,7 +111,7 @@ export function openState(
   }
 }
 
-const digest = (handle: string) => createHash('sha256').update(handle).digest('hex');
+export const digest = (handle: string) => createHash('sha256').update(handle).digest('hex');
 
 export const replyWindowMs = 10 * 60_000;
 export const postsPerHour = 30;
@@ -282,21 +292,24 @@ export function messages<Media>(db: DatabaseSync, groupId: string) {
     sent(messageId: string) {
       return !!db.prepare('SELECT 1 FROM sent WHERE id=?').get(messageId);
     },
-    // A planned message answers no tag, so no reply handle bounds it. Commit its trace before
-    // any send so that it is accepted once, and limit how many the group gets in an hour.
+    // A posted message answers no tag, so no reply handle bounds it. Commit its trace before
+    // any send so that it is accepted once, and limit how many scheduled ones the group gets in
+    // an hour. The outcome of an API request is not one: a member is waiting for it.
     // Returns the message to quote, if this adapter knows it. A deleted one refuses the post.
-    claimPost(trace: string, quotedId?: string, now = Date.now()) {
+    claimPost(trace: string, quotedId?: string, scheduled = false, now = Date.now()) {
       return transaction(db, () => {
         db.prepare('DELETE FROM posts WHERE timestamp<?').run(now - 30 * 24 * 3600_000);
         if (
-          !db.prepare('INSERT OR IGNORE INTO posts(trace,timestamp) VALUES(?,?)').run(trace, now)
-            .changes
+          !db
+            .prepare('INSERT OR IGNORE INTO posts(trace,timestamp,scheduled) VALUES(?,?,?)')
+            .run(trace, now, Number(scheduled)).changes
         )
-          throw new InvalidCapability('Planned message already sent');
+          throw new InvalidCapability('Message already posted');
         const recent = db
-          .prepare('SELECT count(*) AS n FROM posts WHERE timestamp>?')
+          .prepare('SELECT count(*) AS n FROM posts WHERE scheduled AND timestamp>?')
           .get(now - 3600_000);
-        if (Number(recent?.n) > postsPerHour) throw new Throttled('Too many planned messages');
+        if (scheduled && Number(recent?.n) > postsPerHour)
+          throw new Throttled('Too many planned messages');
         const row = db
           .prepare('SELECT id,kind,participant FROM current WHERE id=?')
           .get(quotedId ?? null);

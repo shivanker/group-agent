@@ -14,7 +14,7 @@ process. Supply one numeric group JID (for example `123456789@g.us` or
 `gateSocket`, its private `gateToken`, the authenticated core delivery callback
 and a boolean `pairing`. The function returns after setup. Baileys connects and
 reconnects in the background. An optional boolean `schedules` also offers
-`post`, which sends a message that answers no tag, such as a scheduled one, to the group once per trace. The host owns RPC authentication, URL approval,
+`post`, which sends a message that answers no tag to the group once per trace, with at most 30 scheduled ones an hour. The host owns RPC authentication, URL approval,
 network isolation and shutdown via `close()`.
 
 1. For first use, set `pairing` to true in a private foreground terminal.
@@ -106,9 +106,13 @@ instance per deployment.
   The handle is consumed **before** sending. A crash or ambiguous network
   result can lose the reply. Retrying cannot submit it again. This is an
   at-most-once submission policy, with no guarantee of recipient delivery.
+- A live tag shows 👀 from its delivery to the core until its reply was submitted,
+  the tag was edited or ten minutes have passed. `react(handle, on)` does the same
+  for an untagged reply, or takes 👀 off early. Leftovers are cleared after a
+  reconnect and once a minute. A failed reaction never affects a reply.
 - `media(handle)` retrieves audio, image, PDF or video bytes on demand, including
-  instant video notes (`ptvMessage`). The v1 limit is **32 MiB per decrypted
-  attachment** with a 90-second request timeout, even when a downstream
+  instant video notes (`ptvMessage`). `maxMediaBytes` limits a **decrypted
+  attachment**, with a 90-second request timeout, even when a downstream
   processor supports more. No partial
   plaintext is returned before Baileys finishes authentication. Expired or
   unsupported media paths can fail. Accepted edits and deletions invalidate

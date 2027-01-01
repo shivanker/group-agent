@@ -8,9 +8,10 @@ import {
   type downloadContentFromMessage,
 } from 'baileys';
 import qr from 'qrcode-terminal';
-import { AdapterUnavailable, AmbiguousSend } from '../../../src/shared/adapter.ts';
+import { AdapterUnavailable, AmbiguousSend, TooLarge } from '../../../src/shared/adapter.ts';
 import { type ChatEvent } from '../../../src/shared/event.ts';
 import { forward } from '../../../src/transport/queue.ts';
+import { reactions } from '../../../src/transport/reactions.ts';
 import { GateAgent, mediaHost, socketHost } from './gate.ts';
 import { onOriginals, decryptEdit, preserveRecoveryFlags } from './mutations.ts';
 import { normalize, envelope, deletion, user, type MediaRef } from './normalize.ts';
@@ -25,6 +26,7 @@ export type Options = {
   pairing: boolean;
   /** Also post messages that answer no tag, such as one a member planned. Off by default. */
   schedules?: boolean;
+  maxMediaBytes: number;
 };
 type Socket = Pick<
   WASocket,
@@ -33,7 +35,7 @@ type Socket = Pick<
   Partial<Pick<WASocket, 'placeholderResendCache'>>;
 type Download = typeof downloadContentFromMessage;
 
-async function readMedia(ref: MediaRef, agent: GateAgent, download: Download) {
+async function readMedia(ref: MediaRef, agent: GateAgent, download: Download, maxBytes: number) {
   const stream = await download(
     { directPath: ref.directPath, mediaKey: Buffer.from(ref.key, 'base64') },
     ref.kind === 'pdf' ? 'document' : ref.kind,
@@ -44,7 +46,7 @@ async function readMedia(ref: MediaRef, agent: GateAgent, download: Download) {
   // Baileys verifies the MAC at end-of-stream. Never release partial plaintext.
   for await (const chunk of stream) {
     size += chunk.length;
-    if (size > 32 * 1024 * 1024) throw new Error('WhatsApp media too large');
+    if (size > maxBytes) throw new TooLarge('WhatsApp media too large');
     chunks.push(chunk);
   }
   return Buffer.concat(chunks, size);
@@ -81,9 +83,10 @@ export function run(
     const queue = messages(db, groupId);
     // Recheck on every attempt. Even the first delivery may have spent
     // the entire live window behind another event or waiting for a restart.
-    const outbox = forward(queue, (event) => {
+    const outbox = forward(queue, async (event) => {
       checkFreshness(event);
-      return deliver(event);
+      await deliver(event);
+      eyes.delivered(event);
     });
     const logger = DEFAULT_CONNECTION_CONFIG.logger.child({});
     logger.level = 'silent';
@@ -119,6 +122,7 @@ export function run(
     socket.ev.on('connection.update', ({ qr: code, connection, receivedPendingNotifications }) => {
       if (connection === 'connecting' || connection === 'close') caughtUp = false;
       if (receivedPendingNotifications != null) caughtUp = receivedPendingNotifications;
+      if (receivedPendingNotifications) eyes.sweep();
       if (stopping || !pairing || !process.stdout.isTTY) return;
       // isNewLogin precedes the pairing acknowledgement and mandatory restart.
       // Wait for the authenticated connection before inviting the operator to stop.
@@ -217,6 +221,17 @@ export function run(
       if (recorded) outbox.wake();
     }
 
+    // Baileys cannot cancel a send, so there is no timeout: the next change for the same message
+    // waits for this one to end, or the two could arrive in the wrong order.
+    const eyes = reactions(db, {
+      send: (target, emoji) =>
+        socket.sendMessage(groupId, {
+          react: { text: emoji, key: { remoteJid: groupId, fromMe: false, ...target } },
+        }),
+      ready: connected,
+      now,
+    });
+
     // Managed sockets reconnect on transient failures and after a successful
     // pairing. A terminal disconnect requires operator intervention.
     void socket.connect().catch(() => {
@@ -231,7 +246,8 @@ export function run(
       },
       async media(handle: string): Promise<Buffer> {
         const bytes = await whenReady(() =>
-          readMedia(queue.media(handle), cdn, download).catch(() => {
+          readMedia(queue.media(handle), cdn, download, options.maxMediaBytes).catch((error) => {
+            if (error instanceof TooLarge) throw error;
             throw new Error('WhatsApp media unavailable');
           }),
         );
@@ -244,19 +260,31 @@ export function run(
       async reply(handle: string, text: string): Promise<void> {
         if (typeof text !== 'string' || !text.trim() || text.length > 65536)
           throw new Error('Invalid WhatsApp reply');
-        return whenReady(() => send(text, queue.consume(handle, now())));
+        return whenReady(() => {
+          const target = queue.consume(handle, now());
+          return send(text, target).finally(() => eyes.wake(target.id));
+        });
+      },
+      async react(handle: string, on: boolean): Promise<void> {
+        eyes.set(handle, on);
       },
       ...(options.schedules && {
-        async post(text: string, trace: string, quotedId?: string): Promise<void> {
+        async post(
+          text: string,
+          trace: string,
+          quotedId?: string,
+          scheduled?: boolean,
+        ): Promise<void> {
           if (typeof text !== 'string' || !text.trim() || text.length > 65536)
             throw new Error('Invalid WhatsApp message');
-          return whenReady(() => send(text, queue.claimPost(trace, quotedId, now())));
+          return whenReady(() => send(text, queue.claimPost(trace, quotedId, scheduled, now())));
         },
       }),
       async close(): Promise<void> {
         if (stopping) return;
         stopping = true;
         outbox.stop();
+        eyes.stop();
         try {
           // Keep the handlers and SQLite alive while persisting any final
           // revocations or edits. Deliver the updated outbox on restart.
