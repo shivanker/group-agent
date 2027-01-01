@@ -18,7 +18,7 @@ Both lines support images and text. Attachments use **quick**, and so does the d
 
 ## Time and length
 
-A provider may take three minutes for a completion, a transcription or an upload. The core can ask for less, or for up to five minutes for one completion. A reply holds up to 32,000 tokens, including the model's reasoning. A reply that is cut off at that length is refused.
+A provider may take three minutes for a completion or an upload and five for a transcription. The core can ask for less, or for up to five minutes, for one completion. A reply holds up to 32,000 tokens, including the model's reasoning. A reply that is cut off at that length is refused.
 
 ## Prompt caching
 

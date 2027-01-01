@@ -172,7 +172,7 @@ test('preserves available transcription times, requests embeddings and honors di
   assert.equal(disabled.calls.length, 0);
 });
 
-test('a call may take three minutes or as long as the caller says, and write 32,000 tokens', async (t) => {
+test('a call may take three minutes, a transcription five, or as long as the caller says, and write 32,000 tokens', async (t) => {
   const { client, calls } = fixture(t, {
     SMART_PROVIDER: 'anthropic',
     QUICK_MODEL: 'gpt-6.3-astra',
@@ -186,7 +186,7 @@ test('a call may take three minutes or as long as the caller says, and write 32,
     [
       ['/v1/messages', 180_000],
       ['/v1/messages', 5000],
-      ['/v1/audio/transcriptions', 180_000],
+      ['/v1/audio/transcriptions', 300_000],
       ['/v1/files', 180_000],
       ['/v1/responses', 300_000],
       ['/v1/files/file-test', undefined],

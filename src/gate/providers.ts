@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { callTimeoutMs } from '../shared/gateway.ts';
+import { callTimeoutMs, maxCallTimeoutMs } from '../shared/gateway.ts';
 import type { Completion, ModelClient, ModelFile, Transcript } from '../shared/models.ts';
 import {
   costOf,
@@ -324,7 +324,8 @@ export function providers(config: Config, trace: string): ModelClient {
       'audio/transcriptions',
       await multipart({ mime, data }, 'audio.mp3', fields),
       (raw) => transcript.parse(raw),
-      callTimeoutMs,
+      // A recording can be an hour long, and nobody waits for it.
+      maxCallTimeoutMs,
     );
   }
 
