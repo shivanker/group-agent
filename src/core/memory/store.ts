@@ -217,6 +217,10 @@ export function openStore({
         db.exec('ALTER TABLE jobs ADD COLUMN schedule INTEGER REFERENCES schedules(id)');
       if (!columns.some((row) => row.name === 'api_call'))
         db.exec('ALTER TABLE jobs ADD COLUMN api_call INTEGER');
+      // When the clock of an answer started, and whether an untagged reply is to get one.
+      if (!columns.some((row) => row.name === 'started'))
+        db.exec(`ALTER TABLE jobs ADD COLUMN started INTEGER;
+          ALTER TABLE jobs ADD COLUMN wanted INTEGER NOT NULL DEFAULT 0`);
       if (
         !db
           .prepare('PRAGMA table_info(notes)')

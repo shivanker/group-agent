@@ -13,6 +13,8 @@ import { find, within, type Scope } from './search.ts';
 
 export type { Scope };
 
+const day = 24 * 3600_000;
+
 export type Passage = {
   event: ChatEvent;
   /** The sender's display name, when an import supplied one. */
@@ -91,16 +93,13 @@ export class MemoryReader {
     };
   }
 
-  /** Messages in the order they were written, for reading a period instead of searching it. */
-  between(scope: Scope, limit: number): Passage[] {
-    if (!Number.isSafeInteger(limit) || limit <= 0) return [];
+  /** Messages in the order they were written, for reading a period until a page is full. */
+  *between(scope: Scope): Generator<Passage> {
     const [where, values] = within(this.#db, scope);
-    return this.#db
-      .prepare(
-        `SELECT message_id FROM active e WHERE 1${where} ORDER BY timestamp,message_id LIMIT ?`,
-      )
-      .all(...values, limit)
-      .map((row) => this.get(String(row.message_id))!);
+    const rows = this.#db
+      .prepare(`SELECT message_id FROM active e WHERE 1${where} ORDER BY timestamp,message_id`)
+      .all(...values);
+    for (const row of rows) yield this.get(String(row.message_id))!;
   }
 
   get(messageId: string): Passage | undefined {
@@ -129,6 +128,23 @@ export class MemoryReader {
         passage.derived.push({ text: item.text, path: String(item.path) });
     }
     return passage;
+  }
+
+  /**
+   * The chat around a time, oldest first: what was written from 24 hours before it on, or the
+   * newest 20 messages when those are more. Nothing is older than 48 hours before it.
+   */
+  lately(time: number, exclude: string[] = []): Passage[] {
+    return this.#db
+      .prepare(
+        `SELECT message_id,timestamp FROM active
+         WHERE timestamp>=? AND message_id NOT IN (SELECT value FROM json_each(?))
+         ORDER BY timestamp DESC,message_id DESC`,
+      )
+      .all(time - 2 * day, JSON.stringify(exclude))
+      .filter((row, index) => index < 20 || Number(row.timestamp) >= time - day)
+      .map((row) => this.get(String(row.message_id))!)
+      .reverse();
   }
 
   recent(limit: number): Passage[] {

@@ -1,6 +1,5 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { maxSchedules } from '../../src/core/memory/schedules.ts';
 import type { Features } from '../../src/core/answer.ts';
 import { runNext, type Adapter } from '../../src/core/worker.ts';
 import { replyUrls } from '../../src/shared/links.ts';
@@ -141,7 +140,8 @@ test('cron and local times follow the named zone through clock changes', () => {
 
 test('a tagged request plans one message, which is posted once at its time and quotes the request', async (t) => {
   const g = group(t);
-  g.memory.ingest(message(40, 'I still owe Meera the invoice'));
+  const before = { timestamp: start - 3600_000 };
+  g.memory.ingest(message(40, 'I still owe Meera the invoice', before));
   const asked = await g.ask(
     '@123456789 remind Asha tomorrow at 9 to send the invoice',
     plan({ at: '2026-12-17T09:00' }),
@@ -191,7 +191,7 @@ test('a tagged request plans one message, which is posted once at its time and q
   // The post quotes the request, so only the other source is listed under it.
   assert.equal(
     g.posts[0]!.text,
-    'Asha, time to send that invoice! 📨\n\n[m2] 2026-11-22 00:40 UTC · I still owe Meera the invoice',
+    'Asha, time to send that invoice! 📨\n\n[m2] 2026-12-16 13:40 UTC · I still owe Meera the invoice',
   );
   assert.equal(g.posts[0]!.quotedId, asked.messageId);
   assert.match(g.posts[0]!.trace, /^[0-9a-f]{32}$/);
@@ -421,7 +421,7 @@ test('any member can list what is planned and cancel it by tagging the agent', a
     say('Dropped the invoice reminder. Standup pings stay.'),
   );
   const [listed, cancelled, unknown, after] = g.results();
-  assert.partialDeepStrictEqual(listed, [
+  assert.partialDeepStrictEqual(listed.tasks, [
     {
       id: 1,
       task: 'Remind Asha to send the invoice',
@@ -435,7 +435,7 @@ test('any member can list what is planned and cancel it by tagging the agent', a
   ]);
   assert.deepEqual(cancelled, { cancelled: true });
   assert.ok(unknown.error);
-  assert.equal(after[0].cancelled, true);
+  assert.equal(after.tasks[0].cancelled, true);
   assert.equal(g.replies.at(-1), 'Dropped the invoice reminder. Standup pings stay.');
   assert.deepEqual(
     g.memory.schedules().map((item) => item.id),
@@ -565,30 +565,29 @@ test('planning stays off until the operator enables it', async (t) => {
   assert.deepEqual(g.memory.schedules(), []);
 });
 
-test('at most twenty tasks are planned at once', async (t) => {
+test('any number of tasks can be planned, and a list too long for one prompt is read on', async (t) => {
   const g = group(t);
   g.memory.ingest(question(50, '@123456789 plan a lot'));
-  const job = g.memory.claim('reply')!;
-  const add = Array.from({ length: maxSchedules + 3 }, (_, i) => ({
-    task: 'Task ' + i,
+  const add = Array.from({ length: 300 }, (_, i) => ({
+    task: `Task ${i + 1} ` + 'x'.repeat(900),
     zone: 'UTC',
     next: start + (i + 1) * 60_000,
   }));
-  g.memory.finish(job, { add });
-  assert.equal(g.memory.schedules().length, maxSchedules);
-  await g.ask('@123456789 one more', plan({ after_minutes: 5 }), say('The plan is full.'));
-  assert.deepEqual(g.results(), [{ error: '20 tasks are planned already. Cancel one first.' }]);
-  assert.equal(g.memory.schedules().length, maxSchedules);
-  // A full plan can still swap one task for another in a single message.
-  await g.ask(
-    '@123456789 swap the first',
-    '{"action":"cancel_schedule","id":1}',
-    plan({ after_minutes: 5 }),
-    say('Swapped.'),
-  );
-  assert.equal(g.results()[1].planned, true);
-  assert.equal(g.memory.schedules().length, maxSchedules);
-  assert.ok(g.memory.schedules().every((item) => item.id !== 1));
+  g.memory.finish(g.memory.claim('reply')!, { add });
+  assert.equal(g.memory.schedules().length, 300);
+  await g.ask('@123456789 one more', plan({ at: '2026-12-20T09:00' }), say('Planned.'));
+  assert.equal(g.memory.schedules().length, 301);
+
+  const ids = (result: any) => result.tasks.map((item: any) => item.id);
+  await g.ask('@123456789 what is planned?', '{"action":"list_schedules"}', say('A lot.'));
+  const [listed] = g.results();
+  assert.equal(ids(listed)[0], 1);
+  assert.ok(ids(listed).length > 100);
+  assert.equal(listed.next, ids(listed).at(-1) + 1);
+  const on = JSON.stringify({ action: 'list_schedules', from: listed.next });
+  await g.ask('@123456789 and after those?', on, say('More.'));
+  const [rest] = g.results();
+  assert.deepEqual([ids(rest)[0], ids(rest).at(-1), rest.next], [listed.next, 301, undefined]);
 });
 
 test('a core restarted with planning switched off keeps the plan and drops its queued run', (t) => {

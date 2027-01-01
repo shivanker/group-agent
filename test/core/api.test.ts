@@ -27,7 +27,7 @@ function group(t: TestContext, settings: Features = enabled) {
   const state = {
     memory: db,
     replies: [] as string[],
-    posts: [] as { text: string; trace: string; quotedId?: string }[],
+    posts: [] as { text: string; trace: string; quotedId?: string; scheduled?: boolean }[],
     prompts: [] as Prompt[],
     script: [] as (string | Error | (() => string))[],
     requests: [] as ApiRequest[],
@@ -38,7 +38,8 @@ function group(t: TestContext, settings: Features = enabled) {
   const adapter: Adapter = {
     media: async () => Buffer.from(''),
     reply: async (_, text) => void state.replies.push(text),
-    post: async (text, trace, quotedId) => void state.posts.push({ text, trace, quotedId }),
+    post: async (text, trace, quotedId, scheduled) =>
+      void state.posts.push({ text, trace, quotedId, scheduled }),
   };
   const give = (value: ApiAnswer | Error) => {
     if (value instanceof Error) throw value;
@@ -200,6 +201,7 @@ test('a receipt is announced, checked across a restart and followed up once, in 
   assert.equal(g.posts.length, 1);
   assert.equal(g.posts[0]!.text, 'Pull request 7 is merged 🎉');
   assert.equal(g.posts[0]!.quotedId, asked.messageId);
+  assert.equal(g.posts[0]!.scheduled, false);
   await g.check();
   assert.equal(await g.next(), false);
   assert.equal(g.requests.length, 1);
@@ -240,20 +242,23 @@ test('each way a request can end is told to the model, and to the group without 
   assert.equal(new Set(g.posts.map((post) => post.trace)).size, cases.length);
 });
 
-test('after a request that waits, the same answer sends no other', async (t) => {
+test('two requests of one message can wait, and a third is not sent', async (t) => {
   const g = group(t);
   g.answer = receipt;
   await g.ask(
     '@123456789 merge it and close the issue',
     api(merge),
     api({ method: 'PATCH', path: '/repos/acme/widgets/issues/7' }),
+    api({ method: 'DELETE', path: '/repos/acme/widgets/git/refs/heads/login' }),
     say('Asked.'),
   );
   assert.deepEqual(
     g.requests.map((request) => request.method),
-    ['PUT'],
+    ['PUT', 'PATCH'],
   );
-  assert.match(g.results()[1].error, /already waits for the owner/);
+  assert.match(g.results()[0].note, /Do what else the message asks for, then answer/);
+  assert.match(g.results()[2].error, /^2 requests of this message already wait for the owner/);
+  assert.match(g.prompts[0]!.system, /Up to 2 requests of one message can wait/);
 });
 
 test('when the model fails after a request left, the group hears of the request and is not told to ask again', async (t) => {

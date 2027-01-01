@@ -2,19 +2,24 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runNext, type Adapter } from '../../src/core/worker.ts';
 import { fakeGate, features, memoryFor, message, question } from './fixtures.ts';
+import { promptLimit } from '../../src/core/compress.ts';
 import { consolidate } from '../../src/core/consolidate.ts';
 import type { ChatEvent } from '../../src/shared/event.ts';
 import { RpcError } from '../../src/shared/rpc.ts';
 
 function collector() {
   const replies: string[] = [];
+  const reactions: [string, boolean][] = [];
   const adapter: Adapter = {
     media: async () => Buffer.from('bad'),
     reply: async (_, text) => {
       replies.push(text);
     },
+    react: async (handle, on) => {
+      reactions.push([handle[0]!, on]);
+    },
   };
-  return { adapter, replies };
+  return { adapter, replies, reactions };
 }
 
 test('a signed link with ambiguous punctuation stays out of embeddings, prompts and citations', async (t) => {
@@ -83,9 +88,10 @@ test('only consulted sources can interrupt a reply, including evidence found by 
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const memory = memoryFor(t);
   const { adapter, replies } = collector();
-  memory.ingest(message(1, 'old unrelated message'));
-  memory.ingest(message(2, 'more old messages'));
-  memory.ingest(message(3, 'release Friday'));
+  const old = (day: number) => ({ timestamp: Date.UTC(2026, 10, day) });
+  memory.ingest(message(1, 'old unrelated message', old(1)));
+  memory.ingest(message(2, 'more old messages', old(2)));
+  memory.ingest(message(3, 'release Friday', old(3)));
   for (let i = 4; i <= 18; i++) memory.ingest(message(i, 'chat'));
   // Words of the question are searched before the first call. These match nothing.
   memory.ingest(question(19, 'When do we ship?'));
@@ -332,6 +338,48 @@ test('a mixed notebook batch keeps valid changes, including same-window proposal
   ]);
 });
 
+test('the notebook reads messages and notes whole, writes as many as it finds and fits its prompt', async (t) => {
+  const memory = memoryFor(t);
+  const files = [300_000, 20_000].map((size, i) => {
+    const attachments = [{ kind: 'pdf' as const, mime: 'application/pdf', handle: 'x'.repeat(32) }];
+    memory.ingest(message(i + 1, 'File ' + i, { attachments }));
+    const job = memory.claim()!;
+    const text = 'word '.repeat(size / 5) + 'end';
+    memory.enrich(job, text, 'pdf');
+    memory.finish(job);
+    return text;
+  });
+  const long = 'y'.repeat(20_000);
+  memory.putNote({
+    category: 'open',
+    title: 'Before',
+    text: 'z'.repeat(1100),
+    sourceIds: ['message-1'],
+    status: 'confirmed',
+  });
+  for (let i = 3; i <= 20; i++) memory.ingest(message(i, i === 3 ? long : 'chat'));
+  const notes = Array.from({ length: 30 }, (_, i) => ({
+    category: 'projects',
+    title: 'Fact ' + i,
+    text: 'True',
+    sources: ['m4'],
+    status: 'confirmed',
+  }));
+  const gate = fakeGate({
+    complete: async ({ prompt }) => {
+      assert.ok(prompt.length <= promptLimit && prompt.length > promptLimit - 1000);
+      const { batch, existing } = JSON.parse(prompt);
+      assert.equal(batch[2].text, long);
+      assert.equal(batch[1].attachments[0].text, files[1]);
+      assert.equal(batch[0].attachments[0].length, files[0]!.length);
+      assert.equal(existing[0].text.length, 1100);
+      return JSON.stringify({ notes });
+    },
+  });
+  await consolidate(memory, memory.claim()!, gate);
+  assert.equal(memory.notes().length, 31);
+});
+
 test('the worker waits for reconnect, avoids wasted model work and never retries an uncertain send', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   t.mock.method(console, 'warn', () => {});
@@ -409,7 +457,7 @@ const quoting = (id: number, text: string, fields: Partial<ChatEvent> = {}) =>
 
 test('an untagged reply to the agent is answered only when the quick model says so', async (t) => {
   const memory = memoryFor(t);
-  const { adapter, replies } = collector();
+  const { adapter, replies, reactions } = collector();
   const roles: string[] = [];
   let verdict = '{"reply":false}';
   const gate = fakeGate({
@@ -433,6 +481,7 @@ test('an untagged reply to the agent is answered only when the quick model says 
   assert.ok(await runNext(options, 'reply'));
   assert.deepEqual(roles, ['quick']);
   assert.deepEqual(replies, []);
+  assert.deepEqual(reactions, []);
   assert.deepEqual(memory.jobs().counts, [{ kind: 'reply', status: 'done', count: 1 }]);
 
   verdict = '{"reply":true}';
@@ -440,7 +489,146 @@ test('an untagged reply to the agent is answered only when the quick model says 
   assert.ok(await runNext(options, 'reply'));
   assert.deepEqual(roles, ['quick', 'quick', 'smart']);
   assert.deepEqual(replies, ['The schedule changed.']);
+  // The transport takes it off when it sends the reply.
+  assert.deepEqual(reactions, [['q', true]]);
   assert.equal(await runNext(options, 'reply'), false);
+});
+
+test('a decision to answer holds for every later try, and 👀 goes when a question ends without a reply', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.mock.method(console, 'warn', () => {});
+  const memory = memoryFor(t);
+  const { adapter, replies, reactions } = collector();
+  let quick = 0;
+  let smart: () => string = () => {
+    throw new RpcError(502);
+  };
+  const gate = fakeGate({
+    complete: async ({ role }) => {
+      if (role === 'smart') return smart();
+      quick++;
+      return '{"reply":true}';
+    },
+  });
+  const options = { memory, features, adapter, gate: () => gate };
+  const drain = async () => {
+    while (await runNext(options, 'reply'));
+  };
+  memory.ingest(own(1, 'Monday.'));
+  memory.ingest(quoting(2, 'why?'));
+  await drain();
+  t.mock.timers.tick(1000);
+  smart = () => '{"action":"answer","text":"The schedule changed."}';
+  await drain();
+  assert.equal(quick, 1);
+  assert.deepEqual(replies, ['The schedule changed.']);
+  assert.deepEqual(reactions.splice(0), [['q', true]]);
+
+  // Edited while the model writes, edited while it waits, and a send that fails for good.
+  const edit = (id: number, of: number) =>
+    memory.ingest(message(id, 'never mind', { kind: 'edit', messageId: 'message-' + of }));
+  smart = () => {
+    edit(4, 3);
+    return '{"action":"answer","text":"Too late."}';
+  };
+  memory.ingest(question(3, 'When?'));
+  await drain();
+  assert.deepEqual(reactions.splice(0), [['r', false]]);
+  memory.ingest(question(5, 'When?'));
+  edit(6, 5);
+  await drain();
+  assert.deepEqual(reactions.splice(0), [['r', false]]);
+  smart = () => '{"action":"answer","text":"Lost."}';
+  adapter.reply = async () => {
+    throw new RpcError(410);
+  };
+  memory.ingest(question(7, 'When?'));
+  await drain();
+  assert.deepEqual(reactions, [['r', false]]);
+  assert.equal(replies.length, 1);
+});
+
+test('a used-up budget gets one sentence, and the memory lane waits an hour without losing a try', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const warn = t.mock.method(console, 'warn', () => {});
+  const memory = memoryFor(t, { schedules: true });
+  const { adapter, replies } = collector();
+  const posts: [string, boolean | undefined][] = [];
+  adapter.post = async (text, _trace, _quoted, scheduled) => {
+    posts.push([text, scheduled]);
+  };
+  let calls = 0;
+  let spent = true;
+  const gate = fakeGate({
+    complete: async ({ prompt }) => {
+      calls++;
+      if (spent) throw new RpcError(429);
+      return JSON.parse(prompt).batch ? '{"notes":[]}' : '{"skip":["n1"],"done":true}';
+    },
+  });
+  const options = {
+    memory,
+    features: { ...features, schedules: { timezone: 'UTC' } },
+    adapter,
+    gate: () => gate,
+  };
+  memory.ingest(question(1, 'When?'));
+  memory.putNote({
+    category: 'open',
+    title: 'Date',
+    text: 'Still open',
+    sourceIds: ['message-1'],
+    status: 'confirmed',
+  });
+  assert.ok(await runNext(options, 'reply'));
+  assert.deepEqual(replies, [
+    'The budget for answers is used up for now, so I can’t answer this. Please try again in a few hours.',
+  ]);
+
+  memory.ingest(question(2, 'Remind us'));
+  const add = [{ task: 'Send the invoice', zone: 'UTC', next: Date.now() }];
+  memory.finish(memory.claim('reply')!, { add });
+  memory.due();
+  assert.ok(await runNext(options, 'background'));
+  assert.deepEqual(posts, [['⏰ Send the invoice', true]]);
+
+  for (let i = 3; i <= 20; i++) memory.ingest(message(i, 'chat'));
+  for (let hour = 0; hour < 5; hour++) {
+    assert.ok(await runNext(options, 'memory'));
+    t.mock.timers.tick(3600_000 - 1);
+    assert.equal(await runNext(options, 'memory'), false);
+    t.mock.timers.tick(1);
+  }
+  spent = false;
+  assert.ok(await runNext(options, 'memory'));
+  // The same holds for the pass over the pages that follows.
+  spent = true;
+  calls = 0;
+  for (let hour = 0; hour < 5; hour++) {
+    assert.ok(await runNext(options, 'memory'));
+    assert.equal(calls, hour + 1);
+    t.mock.timers.tick(3600_000);
+  }
+  spent = false;
+  assert.ok(await runNext(options, 'memory'));
+  assert.deepEqual(memory.unfiled(9), []);
+
+  // The transport's own 429 means too many posts. That post is dropped.
+  adapter.post = async () => {
+    throw new RpcError(429);
+  };
+  memory.ingest(question(30, 'Remind us again'));
+  memory.finish(memory.claim('reply')!, { add: [{ ...add[0]!, next: Date.now() }] });
+  memory.due();
+  spent = true;
+  warn.mock.resetCalls();
+  assert.ok(await runNext(options, 'background'));
+  t.mock.timers.tick(24 * 3600_000);
+  assert.equal(await runNext(options, 'background'), false);
+  assert.partialDeepStrictEqual(warn.mock.calls[0]!.arguments[1], {
+    kind: 'scheduled',
+    reason: 'rpc_429',
+  });
 });
 
 test('a quote needs a recorded own message, live origin and more than direct tags only', async (t) => {

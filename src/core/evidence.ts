@@ -24,7 +24,7 @@ export function visibleText(text: string, reference?: (url: string) => string) {
 }
 
 // Match the same words used for full-text search. Work only on projected
-// text, so clipping cannot expose a fragment of a private URL or mention.
+// text, so shortening cannot expose a fragment of a private URL or mention.
 export const words = /[\p{L}\p{N}\p{M}]+/gu;
 function locate(text: string, terms: Set<string>) {
   if (terms.size) {
@@ -32,14 +32,26 @@ function locate(text: string, terms: Set<string>) {
       if (terms.has(word[0].toLowerCase())) return word.index;
     }
   }
-  return -1;
+  return 0;
 }
 
-function excerpt(text: string, limit: number, hit: number) {
-  if (text.length <= limit || hit < limit / 2) return clip(text, limit);
-  const start = Math.min(hit - Math.floor(limit / 3), text.length - limit + 1);
-  return clip('…' + text.slice(start), limit);
-}
+/**
+ * An attachment as a prompt shows it. One that was shortened also says which one of its message it
+ * is, from which character on "text" is, where to read on and how long it is as a whole.
+ */
+export type Part = {
+  path: string;
+  text: string;
+  number?: number;
+  from?: number;
+  next?: number;
+  length?: number;
+};
+export type Shown = ReturnType<Evidence['add']>;
+/** Nothing is shortened below this many characters. */
+export const shortest = 2000;
+/** About what the marks of a shortened attachment take up. */
+const marks = 100;
 
 // A short-lived, per-request map. Never serialize a ChatEvent to a provider:
 // it contains chat identifiers, transport capabilities and mention metadata.
@@ -49,6 +61,7 @@ export class Evidence {
   readonly #refs = new Map<string, string>();
   readonly #items = new Map<string, Passage>();
   readonly #urls: string[] = [];
+  readonly #whole = new WeakMap<Part, { number: number; text: string; hit: number }>();
   readonly #includeLinks: boolean;
   constructor(memory: Memory, job: Job, includeLinks = false) {
     this.#memory = memory;
@@ -57,10 +70,7 @@ export class Evidence {
   }
   link(url: string) {
     let index = this.#urls.indexOf(url);
-    if (index < 0) {
-      if (this.#urls.length >= 256) return '[link]';
-      index = this.#urls.push(url) - 1;
-    }
+    if (index < 0) index = this.#urls.push(url) - 1;
     return '[u' + (index + 1) + ']';
   }
   resolveLinks(text: string) {
@@ -81,20 +91,14 @@ export class Evidence {
     this.#items.set(ref, item);
     return ref;
   }
-  add(item: Passage, limit = 2400, query = '') {
+  /** A message as a prompt shows it, whole. "query" says what to keep of a long attachment. */
+  add(item: Passage, query = '') {
     const { event } = item;
     const ref = this.#reference(item);
     const terms = new Set(query.toLowerCase().match(words)?.slice(0, 32));
     let body = this.question(event.text);
     // An earlier answer ends with its own source lines. Their refs mean nothing in this request.
     if (event.fromMe) body = body.replace(/^\[m\d+\] /gm, '- ');
-    const items = (terms.size ? item.derived : item.derived.slice(0, 5))
-      .map((part) => {
-        const text = visibleText(part.text);
-        return { path: part.path, text, hit: locate(text, terms) };
-      })
-      .sort((a, b) => Number(b.hit >= 0) - Number(a.hit >= 0))
-      .slice(0, 5);
     return {
       ref,
       time: new Date(event.timestamp).toISOString(),
@@ -103,14 +107,48 @@ export class Evidence {
       kind: event.kind,
       origin: event.origin,
       forwarded: event.forwarded,
-      text: excerpt(body, limit, locate(body, terms)),
-      attachments: items.map((x) => ({
-        path: x.path,
-        text: excerpt(x.text, Math.floor(limit / items.length), x.hit),
-      })),
+      text: body,
+      attachments: item.derived.map(({ path, text: raw }, index): Part => {
+        const text = visibleText(raw);
+        const part = { path, text };
+        this.#whole.set(part, { number: index + 1, text, hit: locate(text, terms) });
+        return part;
+      }),
       pending: item.pending,
       failed: item.failed,
     };
+  }
+  /**
+   * Takes that many characters off the attachments of some shown messages, from the longest one
+   * first. What stays of one is its beginning, or the part around the words of the query.
+   */
+  shorten(items: Shown[], excess: number) {
+    const parts = items.flatMap((item) => item.attachments);
+    for (const part of parts.sort((a, b) => b.text.length - a.text.length)) {
+      const long = part.text.length;
+      if (excess <= 0 || long <= shortest + marks) return;
+      const size = Math.max(shortest, long - excess - marks);
+      excess -= long - size - marks;
+      const { number, text, hit } = this.#whole.get(part)!;
+      const from = hit < size / 2 ? 0 : Math.min(hit - Math.floor(size / 3), text.length - size);
+      const next = from + size;
+      Object.assign(part, {
+        text: text.slice(from, next),
+        number,
+        from,
+        next: next < text.length ? next : undefined,
+        length: text.length,
+      });
+    }
+  }
+  /** The whole text of one attachment, if the message was shown and has it. */
+  attachment(ref: string, number: number): Part | undefined {
+    const part = this.#items.get(ref)?.derived[number - 1];
+    return part && { path: part.path, text: visibleText(part.text) };
+  }
+  /** Whether a prompt of this request has used a reference such as m12 or u3. */
+  knows(ref: string) {
+    return this.#items.has(ref) || (ref[0] === 'u' && !!this.#urls[Number(ref.slice(1)) - 1]);
   }
   #references(ids: string[]) {
     return ids.flatMap((id) => {
@@ -125,17 +163,15 @@ export class Evidence {
       refs: this.#references(sourceIds),
     }));
   }
-  note(note: Note | DatedNote, sources = 8, limit = 600) {
-    // Register every message behind the note, also when only some are shown.
-    const refs = this.#references(note.sourceIds).slice(0, sources);
+  note(note: Note | DatedNote) {
     return {
       category: note.category,
       status: note.status,
-      title: clip(visibleText(note.title), 120),
-      text: clip(visibleText(note.text), limit),
+      title: visibleText(note.title),
+      text: visibleText(note.text),
       // The day of the newest message behind the note, so that notes can be put in order.
       ...('time' in note ? { date: new Date(note.time).toISOString().slice(0, 10) } : {}),
-      refs,
+      refs: this.#references(note.sourceIds),
     };
   }
   passages(refs: string[]) {
