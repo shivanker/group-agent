@@ -14,18 +14,30 @@ import {
   type Reply,
 } from './answer.ts';
 import { checkCalls } from './api.ts';
+import { Clock } from './clock.ts';
 import { consolidate } from './consolidate.ts';
 import { organize } from './organize.ts';
 import { visibleText } from './evidence.ts';
 import { enrichAttachment, MediaError } from './media/index.ts';
 import type { Spool } from './media/spool.ts';
-import type { Job, Lane, Memory } from './memory/index.ts';
+import { retryDelay, type ApiCall, type Job, type Lane, type Memory } from './memory/index.ts';
 import { maxAttempts } from './memory/store.ts';
 import { screen } from './redact.ts';
 
 export type { Adapter };
 function retryable(error: unknown) {
   return !(error instanceof MediaError) && !(error instanceof RpcError && error.status < 500);
+}
+// The gate refuses a smart call like this once the operator's budget for the day is used up.
+function overBudget(error: unknown) {
+  return error instanceof RpcError && error.status === 429;
+}
+function reasonOf(error: unknown) {
+  return error instanceof MediaError
+    ? error.code
+    : error instanceof RpcError
+      ? 'rpc_' + error.status
+      : 'processing_failed';
 }
 export type WorkerOptions = {
   memory: Memory;
@@ -34,6 +46,8 @@ export type WorkerOptions = {
   adapter: Adapter;
   /** Media uploaded with a chat export. Live media comes from the adapter. */
   spool?: Spool;
+  /** The time by which an answer is late. Tests set their own. */
+  now?: () => number;
 };
 const digest = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 32);
 // A post that answers no tag has its own trace, apart from the request and from every other post.
@@ -42,9 +56,29 @@ export function traceFor(job: Job) {
   return digest(job.event.eventId + (post ? '/run/' + job.id : ''));
 }
 
+/** What a member reads instead of an answer. */
+function apology(error: unknown, late: boolean, calls: ApiCall[]): string {
+  // A request that left is named with what is known of it, so nobody asks for it twice.
+  const sent = calls.map(requested);
+  if (overBudget(error))
+    return [
+      'Today’s budget for answers is used up, so I can’t answer this before tomorrow.',
+      ...sent,
+    ].join('\n');
+  if (sent.length)
+    return [
+      late ? 'Sorry, I ran out of time for this answer.' : 'I couldn’t finish my answer.',
+      ...sent,
+    ].join('\n');
+  return late
+    ? 'Sorry, I ran out of time for this answer. Please ask again, or ask for less at once.'
+    : 'I couldn’t reach a reliable answer. Please try again later.';
+}
+
 async function work(options: WorkerOptions, job: Job, trace: string): Promise<Reply | void> {
   const { memory, features, adapter, spool } = options;
   const gate = options.gate(trace);
+  const clock = new Clock(job.started, options.now);
   switch (job.kind) {
     case 'attachment': {
       const attachment = job.attachment!;
@@ -97,22 +131,24 @@ async function work(options: WorkerOptions, job: Job, trace: string): Promise<Re
       if (!memory.current(job)) return;
       // A tag always gets an answer. For an untagged reply to the agent's own message, the
       // quick model first decides whether one is wanted.
-      let wanted = isDirectTag(job.event);
+      let wanted = job.wanted || isDirectTag(job.event);
       let reply: Reply;
       try {
-        wanted ||= await wantsReply(memory, job, gate);
-        if (!wanted) return;
-        reply = await answer(memory, job, gate, features);
+        if (!wanted) {
+          wanted = await wantsReply(memory, job, gate, clock);
+          // Someone who edited or deleted it meanwhile waits for nothing.
+          if (!wanted || !memory.current(job)) return;
+          memory.want(job);
+          void adapter.react?.(job.event.replyHandle!, true);
+        }
+        reply = await answer(memory, job, gate, features, clock);
       } catch (error) {
         // Nobody asked by name, so a decision that cannot be made stays silent.
-        if (!wanted || (retryable(error) && job.attempts < maxAttempts)) throw error;
-        // A request that left is named with what is known of it, so nobody asks for it twice.
-        const sent = memory.calls(job).map(requested);
-        reply = {
-          text: sent.length
-            ? ['I couldn’t finish my answer.', ...sent].join('\n')
-            : 'I couldn’t reach a reliable answer. Please try again later.',
-        };
+        if (!wanted) throw error;
+        // Another try has to start before the time for this answer is over.
+        const late = clock.left() <= retryDelay(job, reasonOf(error));
+        if (retryable(error) && !late && job.attempts < maxAttempts) throw error;
+        reply = { text: apology(error, late, memory.calls(job)) };
       }
       // Never send an answer prepared against a stale revision. The adapter
       // also rechecks and durably spends the handle before submitting to chat.
@@ -128,35 +164,40 @@ async function work(options: WorkerOptions, job: Job, trace: string): Promise<Re
       if (!enabled || !adapter.post) return;
       let reply: Reply;
       try {
-        reply = await answer(memory, job, gate, features);
+        reply = await answer(memory, job, gate, features, clock);
       } catch (error) {
         if (retryable(error) && job.attempts < maxAttempts) throw error;
         reply = unfinished(job);
       }
       if (!memory.current(job)) return;
       // The adapter accepts a trace once, so a retry after an unknown outcome cannot post again.
-      if (reply.text) await adapter.post(reply.text, trace, job.event.messageId);
+      if (reply.text)
+        await adapter.post(reply.text, trace, job.event.messageId, job.kind === 'scheduled');
       return reply;
     }
   }
 }
 
 export async function runNext(options: WorkerOptions, lane: Lane = 'all') {
+  const worked = await runJob(options, lane);
+  // Also for a question that was edited or deleted while it waited.
+  for (const handle of options.memory.unanswered()) void options.adapter.react?.(handle, false);
+  return worked;
+}
+
+async function runJob(options: WorkerOptions, lane: Lane) {
   const { memory } = options;
-  const job = memory.claim(lane);
+  const job = memory.claim(lane, options.now?.());
   if (!job) return false;
   const trace = traceFor(job);
   try {
     memory.finish(job, (await work(options, job, trace)) ?? undefined);
   } catch (error) {
     if (!memory.current(job)) return true;
-    const reason =
-      error instanceof MediaError
-        ? error.code
-        : error instanceof RpcError
-          ? 'rpc_' + error.status
-          : 'processing_failed';
-    memory.fail(job, reason, retryable(error));
+    const reason = reasonOf(error);
+    if (overBudget(error) && (job.kind === 'consolidate' || job.kind === 'memory'))
+      memory.postpone(job, reason, 3600_000);
+    else memory.fail(job, reason, retryable(error));
     console.warn('Job failed', { trace, kind: job.kind, attempt: job.attempts, reason });
   }
   return true;

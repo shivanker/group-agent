@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { answer as respond } from '../../src/core/answer.ts';
+import { answer as respond, maxTurns } from '../../src/core/answer.ts';
+import { promptLimit } from '../../src/core/compress.ts';
+import { maxOutgoing } from '../../src/shared/adapter.ts';
 import { operation } from '../../src/shared/gateway.ts';
 import { fakeGate, memoryFor, message, question, features } from './fixtures.ts';
 
@@ -134,7 +136,7 @@ test('a pending quote is made explicit even if the model forgets or loops', asyn
     }),
     features,
   );
-  assert.equal(calls, 5);
+  assert.equal(calls, maxTurns);
   assert.match(reply, /still processing/);
 });
 
@@ -241,7 +243,7 @@ test('a note keeps its link, notes are masked and invalid citations retry', asyn
   assert.equal(turn, 4);
 });
 
-test('search surfaces late matches even in the sixth attachment, without exposing link values', async (t) => {
+test('a search shows every attachment whole, without exposing link values', async (t) => {
   const memory = memoryFor(t);
   memory.ingest(
     message(1, 'Full schedule', {
@@ -270,9 +272,10 @@ test('search surfaces late matches even in the sixth attachment, without exposin
       assert.doesNotMatch(prompt, /CANARY/);
       if (calls++ === 0) return JSON.stringify({ action: 'search_group', query: 'FRIDAY' });
       const [hit] = JSON.parse(JSON.parse(prompt).history[0].result);
-      assert.equal(hit.attachments.length, 5);
-      assert.match(hit.attachments[0].text, /\[4:12\] Friday is a proposal/);
-      assert.ok(hit.attachments[0].text.length <= 280);
+      assert.equal(hit.attachments.length, 6);
+      const [last] = hit.attachments.slice(-1);
+      assert.match(last.text, /^Intro .*\[4:12\] Friday is a proposal\. \[link\] .*Later $/);
+      assert.deepEqual(Object.keys(last), ['path', 'text']);
       return JSON.stringify({ action: 'answer', text: 'Friday at 4:12.', sources: [hit.ref] });
     },
   });
@@ -539,7 +542,8 @@ function scripted(...actions: object[]) {
 
 test('old history that resembles the question is in view before any lookup, with the size of the memory', async (t) => {
   const memory = memoryFor(t);
-  memory.ingest(message(1, 'Priya gets the invoice template on Monday.'));
+  const old = Date.UTC(2026, 10, 12);
+  memory.ingest(message(1, 'Priya gets the invoice template on Monday.', { timestamp: old }));
   for (let i = 2; i < 30; i++) memory.ingest(message(i, 'intervening banter'));
   memory.putNote({
     category: 'projects',
@@ -553,15 +557,15 @@ test('old history that resembles the question is in view before any lookup, with
   await answer(memory, memory.claim()!, gate, features);
 
   const first = prompts[0];
-  assert.equal(first.recent.length, 15);
+  assert.equal(first.recent.length, 28);
   assert.ok(first.recent.every((item: any) => item.text === 'intervening banter'));
   // The question matches its own words best. It never comes back as something found.
   assert.deepEqual(
     first.related.map((item: any) => item.text),
-    ['Priya gets the invoice template on Monday.', 'intervening banter'],
+    ['Priya gets the invoice template on Monday.'],
   );
-  assert.deepEqual(first.memory, { messages: 30, from: '2026-11-22', to: '2026-11-22', notes: 1 });
-  assert.equal(first.notes[0].date, '2026-11-22');
+  assert.deepEqual(first.memory, { messages: 30, from: '2026-11-12', to: '2026-11-22', notes: 1 });
+  assert.equal(first.notes[0].date, '2026-11-12');
   assert.equal(first.timezone, 'UTC');
   assert.deepEqual(
     results()[0].map((item: any) => item.text),
@@ -572,16 +576,19 @@ test('old history that resembles the question is in view before any lookup, with
 test('a period of the chat is read in order, a page at a time, and by person', async (t) => {
   const memory = memoryFor(t);
   for (let i = 1; i <= 40; i++)
-    memory.ingest(message(i, `${i} ` + 'x'.repeat(590), i % 2 ? {} : { senderId: '8888@lid' }));
+    memory.ingest(message(i, `${i} ` + 'x'.repeat(9000), i % 2 ? {} : { senderId: '8888@lid' }));
   memory.setName('8888@lid', 'Ben Okoro');
-  memory.ingest(question(41, '@123456789 what happened first?'));
+  const later = { timestamp: Date.UTC(2026, 10, 26) };
+  memory.ingest(question(41, '@123456789 what happened first?', later));
   const numbers = (result: any) => result.messages.map((item: any) => parseInt(item.text));
   const first = scripted({ action: 'read_history', from: '2026-11-22' });
   const job = memory.claim()!;
   await answer(memory, job, first.gate, features);
   const [page] = first.results();
   assert.deepEqual(numbers(page).slice(0, 3), [1, 2, 3]);
-  assert.ok(numbers(page).length < 40);
+  // As much as the prompt has room for, which is far from all of it.
+  assert.ok(numbers(page).length > 20 && numbers(page).length < 30);
+  assert.ok(JSON.stringify(first.prompts.at(-1)).length < promptLimit);
   assert.deepEqual(Object.keys(page.messages[0]), ['ref', 'time', 'sender', 'text']);
 
   const rest = scripted(
@@ -610,14 +617,22 @@ test('notes are read by words, category and date, and say how to read on', async
       title: 'Note ' + i,
       text:
         (i === 7 ? 'Pricing page for the launch. ' : i === 9 ? 'Launch date. ' : '') +
-        'y'.repeat(400),
+        'y'.repeat(9000),
       status: 'confirmed',
       sourceIds: ['message-' + i],
     });
   }
+  // None is left that an answer would be shown from the start.
+  memory.fileNotes(memory.unfiled(60).map((note) => note.id));
   memory.ingest(question(61, '@123456789 what do we know?'));
+  const job = memory.claim()!;
   const titles = (result: any) => result.notes.map((note: any) => note.title);
-  const { gate, results } = scripted(
+  const look = async (...actions: object[]) => {
+    const { gate, results } = scripted(...actions);
+    await answer(memory, job, gate, features);
+    return results();
+  };
+  const [words, dated] = await look(
     { action: 'lookup_notes', query: 'launch PRICING' },
     {
       action: 'lookup_notes',
@@ -626,16 +641,15 @@ test('notes are read by words, category and date, and say how to read on', async
       from: '2026-11-03',
       to: '2026-11-06',
     },
-    { action: 'lookup_notes', query: '' },
-    { action: 'lookup_notes', query: '', from: '2026-11-01' },
   );
-  await answer(memory, memory.claim()!, gate, features);
-  const [words, dated, newest, oldest] = results();
+  const [newest] = await look({ action: 'lookup_notes', query: '' });
+  const [oldest] = await look({ action: 'lookup_notes', query: '', from: '2026-11-01' });
   // The note with both words comes before the one with a single word.
   assert.deepEqual(titles(words), ['Note 7', 'Note 9']);
   assert.equal(words.notes[0].date, '2026-11-07');
   assert.deepEqual(titles(dated), ['Note 4', 'Note 6']);
   assert.equal(titles(newest)[0], 'Note 60');
+  assert.ok(newest.notes.length > 20);
   assert.equal(newest.more, 60 - newest.notes.length);
   assert.ok(Date.parse(newest.next.to) > 0);
   assert.equal(titles(oldest)[0], 'Note 1');
@@ -643,6 +657,29 @@ test('notes are read by words, category and date, and say how to read on', async
     oldest.next.from,
     new Date(Date.UTC(2026, 10, oldest.notes.length + 1, 12)).toISOString(),
   );
+});
+
+test('a reply holds 8,000 characters and its sources, and any number of notes', async (t) => {
+  const memory = memoryFor(t);
+  for (let i = 1; i <= 4; i++) memory.ingest(message(i, 'source '.repeat(20)));
+  memory.ingest(question(5, '@123456789 tell us everything'));
+  const notes = ['a', 'b', 'c', 'd', 'e'].map((title) => ({
+    category: 'projects',
+    title,
+    text: 'True',
+  }));
+  const say = (length: number) => ({
+    action: 'answer',
+    text: 'x'.repeat(length),
+    sources: ['m2', 'm3', 'm4', 'm5'],
+    remember: notes,
+  });
+  const { gate, prompts } = scripted(say(8001), say(8000));
+  const reply = await answer(memory, memory.claim()!, gate, features);
+  assert.match(prompts[1].history[0].error, /^Invalid action.*<=8000 characters/);
+  assert.ok(reply.length > 8400 && reply.length <= maxOutgoing);
+  assert.equal(reply.match(/^\[m\d\]/gm)!.length, 4);
+  assert.equal(memory.notes().length, 5);
 });
 
 test('a quote of a message that is not held is marked as missing', async (t) => {
@@ -679,7 +716,7 @@ test('an answer always sees the memory index, reads pages by path and can cite w
     claims: facts('Launch on Monday, https://example.org/key?sig=CANARY'),
   });
   for (const name of ['a', 'b', 'c'])
-    memory.putPage({ path: `people/${name}.md`, about: name, claims: facts('x'.repeat(400), 10) });
+    memory.putPage({ path: `people/${name}.md`, about: name, claims: facts('x'.repeat(9000), 10) });
   memory.putNote({
     category: 'people',
     title: 'Asha',
@@ -690,7 +727,10 @@ test('an answer always sees the memory index, reads pages by path and can cite w
   memory.ingest(question(30, '@123456789 when?'));
   const { gate, prompts, results } = scripted(
     { action: 'read_memory', paths: ['Projects/Launch.md', 'people/nobody.md'] },
-    { action: 'read_memory', paths: ['people/a.md', 'people/b.md', 'people/c.md'] },
+    {
+      action: 'read_memory',
+      paths: ['index.md', 'projects/launch.md', 'people/a.md', 'people/b.md', 'people/c.md'],
+    },
   );
   const job = memory.claim('reply')!;
   await answer(memory, job, gate, features);
@@ -710,7 +750,7 @@ test('an answer always sees the memory index, reads pages by path and can cite w
   const [fact] = launch.pages[0].facts;
   assert.equal(fact.text, 'Launch on Monday, [link]');
   assert.deepEqual(launch.pages[1], { path: 'people/nobody.md', missing: true });
-  assert.deepEqual([people.pages.length, people.next], [2, 'people/c.md']);
+  assert.deepEqual([people.pages.length, people.next], [4, 'people/c.md']);
   assert.deepEqual(fact.refs, first.index.facts[0].refs);
   const cite = scripted({ action: 'answer', text: 'Monday.', sources: fact.refs });
   assert.match(

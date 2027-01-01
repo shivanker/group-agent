@@ -1,8 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { nextRun, parseCron } from '../../shared/schedule.ts';
 
-export const maxSchedules = 20;
-
 export type Schedule = {
   id: number;
   /** The message that asked for it. */
@@ -74,11 +72,10 @@ export function saveSchedules(
   }
   if (!changes.add?.length) return;
   const source = Number(db.prepare('SELECT source FROM jobs WHERE id=?').get(job.id)!.source);
-  const active = db.prepare("SELECT count(*) AS n FROM schedules WHERE status='active'").get()!.n;
   const add = db.prepare(
     'INSERT INTO schedules(source,task,cron,zone,next,until) VALUES(?,?,?,?,?,?)',
   );
-  for (const item of changes.add.slice(0, Math.max(0, maxSchedules - Number(active))))
+  for (const item of changes.add)
     add.run(source, item.task, item.cron ?? null, item.zone, item.next, item.until ?? null);
 }
 

@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
+import { maxTurns } from '../../src/core/answer.ts';
 import { Memory } from '../../src/core/memory/index.ts';
 import { coreServer } from '../../src/core/server.ts';
 import { runNext, runWorkers, type WorkerOptions } from '../../src/core/worker.ts';
@@ -163,14 +164,17 @@ function parseModelCall(req: Outbound, presets: Presets): ModelCall {
   assert.equal(messages.length, 1);
   const content = messages[0]!.content;
   const textType = vendor === 'openai' ? 'input_text' : 'text';
-  const last = content.at(-1)!;
-  assert.equal(last.type, textType);
+  // A prompt that can be cached comes in pieces, after any files.
+  const prompt = content.slice(content.findLastIndex((block) => block.type !== textType) + 1);
+  assert.ok(prompt.length);
+  const joined = (value: unknown) =>
+    Array.isArray(value) ? value.map((block: Block) => block.text).join('') : String(value);
   return {
     vendor,
     role,
     model,
-    system: String(vendor === 'openai' ? payload.instructions : payload.system),
-    prompt: last.text!,
+    system: joined(vendor === 'openai' ? payload.instructions : payload.system),
+    prompt: joined(prompt),
     blocks: content.map((block) => block.type),
     payload,
     headers: req.headers ?? {},
@@ -743,7 +747,7 @@ for (const direction of directions) {
         const turn = smart++;
         if (turn === 0) return { wire: nativeToolCall(call.vendor, call.model) };
         if (turn <= invalid.length) return invalid[turn - 1]!;
-        assert.equal(req.finalAnswerRequired, true);
+        assert.equal(req.finalAnswerRequired, false);
         const confirmed = req.recent.find((item) => item.text === 'Confirmed for Monday.')!;
         return JSON.stringify({ action: 'answer', text: 'Monday.', sources: [confirmed.ref] });
       },
@@ -791,7 +795,9 @@ for (const direction of directions) {
     await s.untilReplies(2);
     assert.equal(s.replies[1]!.handle, fallback.replyHandle);
     assert.equal(s.replies[1]!.text, 'I couldn’t verify an answer from the available sources.');
-    assert.equal(s.smartCalls().length, 11);
+    assert.equal(s.smartCalls().length, 6 + maxTurns);
+    assert.equal(request(s.smartCalls().at(-2)!).finalAnswerRequired, false);
+    assert.equal(request(s.smartCalls().at(-1)!).finalAnswerRequired, true);
     assertProviderBodiesClean(s);
     assert.deepEqual(s.unexpected, []);
   });

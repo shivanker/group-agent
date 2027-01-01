@@ -137,10 +137,9 @@ test('a lookup keeps to a period and a named sender, and a period can be read in
   // An excluded message is neither a hit nor a neighbor.
   assert.ok(!ids(db.search('release', [1, 0], 4, { exclude: 'm3' })).includes('m3'));
 
-  assert.deepEqual(ids(db.between({ from: 2000 }, 2)), ['m2', 'm3']);
-  assert.deepEqual(ids(db.between({ to: 3999, sender: 'sam' }, 9)), ['m2']);
-  assert.deepEqual(db.between({}, 0), []);
+  assert.deepEqual(ids([...db.between({ from: 2000 })]), ['m2', 'm3', 'm4']);
+  assert.deepEqual(ids([...db.between({ to: 3999, sender: 'sam' })]), ['m2']);
   db.ingest(event(5, { kind: 'delete', messageId: 'm2' }));
-  assert.deepEqual(ids(db.between({}, 9)), ['m1', 'm3', 'm4']);
+  assert.deepEqual(ids([...db.between({})]), ['m1', 'm3', 'm4']);
   assert.equal(db.span().messages, 3);
 });

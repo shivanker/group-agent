@@ -9,6 +9,7 @@ import {
 } from '../../shared/event.ts';
 import { postedUrls } from '../../shared/links.ts';
 import type { ApiAnswer, ApiRequest } from '../../shared/permit.ts';
+import { steadyNow } from '../clock.ts';
 import {
   answerCall,
   dropCalls,
@@ -58,6 +59,10 @@ export type Job = {
   apiCall?: ApiCall;
   attempts: number;
   generation: number;
+  /** When a reply was first taken. All its tries share one clock. */
+  started?: number;
+  /** The quick model decided that an untagged reply gets an answer. */
+  wanted?: boolean;
 };
 
 /**
@@ -65,6 +70,14 @@ export type Job = {
  * never changes under a pass, and a long pass holds up nothing else.
  */
 export type Lane = 'all' | 'reply' | 'background' | 'memory';
+
+/** How long a job that failed waits for its next try. */
+export function retryDelay(job: Pick<Job, 'kind' | 'attempts'>, reason: string): number {
+  // Allow time for an offline service or a rate-limited background job to
+  // recover. Keep the interactive model retry short while chat is online.
+  const delay = job.kind === 'reply' && reason !== 'rpc_503' ? 1000 : 15_000;
+  return delay * 4 ** (job.attempts - 1);
+}
 
 function normalize(text: string) {
   return text.trim().replace(/\s+/gu, ' ');
@@ -74,6 +87,7 @@ export class Memory extends MemoryReader {
   readonly #db: DatabaseSync;
   readonly #options: Options;
   #refreshNotes = false;
+  #unanswered: string[] = [];
 
   constructor(options: Options) {
     id.parse(options.groupId);
@@ -189,7 +203,9 @@ export class Memory extends MemoryReader {
       if (!result.changes) return false;
       const source = Number(result.lastInsertRowid);
       const old = db
-        .prepare('SELECT id,kind,timestamp,event_id FROM events WHERE message_id=? AND head=1')
+        .prepare(
+          'SELECT id,kind,timestamp,event_id,payload FROM events WHERE message_id=? AND head=1',
+        )
         .get(messageId);
       // Deletions are terminal. Edits outrank a delayed original. Equal-time
       // edits use a stable tie-break independent of transport delivery order.
@@ -222,6 +238,8 @@ export class Memory extends MemoryReader {
             RETURNING kind`,
           )
           .all(old.id!);
+        if (cancelled.some((row) => row.kind === 'reply'))
+          this.#unanswered.push(JSON.parse(String(old.payload)).replyHandle);
         // Notes, pages and other messages can still wait for a pass that hung on this message.
         invalidated ||= cancelled.some(
           (row) => row.kind === 'consolidate' || row.kind === 'memory',
@@ -395,7 +413,13 @@ export class Memory extends MemoryReader {
     return buildPages(this.#db, this.#options, commit);
   }
 
-  claim(lane: Lane = 'all'): Job | undefined {
+  /** The handles of questions that ended without a reply since this was last asked. */
+  unanswered(): string[] {
+    return this.#unanswered.splice(0);
+  }
+
+  /** Takes the next job. "time" starts the clock of a reply that has none yet. */
+  claim(lane: Lane = 'all', time = steadyNow()): Job | undefined {
     const db = this.#db;
     return transaction(db, () => {
       // Give a tag's own or quoted evidence up to 90s to settle. This does
@@ -403,7 +427,8 @@ export class Memory extends MemoryReader {
       const now = Date.now();
       const row = db
         .prepare(
-          `SELECT j.id,j.kind,j.attachment,j.url,j.schedule,j.api_call,j.attempts,j.generation,e.payload
+          `SELECT j.id,j.kind,j.attachment,j.url,j.schedule,j.api_call,j.attempts,j.generation,
+          j.started,j.wanted,e.payload
         FROM jobs j JOIN active e ON j.source=e.id
         WHERE j.status='queued' AND j.ready<=?
           AND (?='all' OR ?=CASE WHEN j.kind='reply' THEN 'reply'
@@ -424,7 +449,11 @@ export class Memory extends MemoryReader {
         )
         .get(now, lane, lane, now - 90_000);
       if (!row) return;
-      db.prepare("UPDATE jobs SET status='running',attempts=attempts+1 WHERE id=?").run(row.id!);
+      const started = row.kind === 'reply' ? Number(row.started ?? Math.round(time)) : undefined;
+      db.prepare("UPDATE jobs SET status='running',attempts=attempts+1,started=? WHERE id=?").run(
+        started ?? null,
+        row.id!,
+      );
       const event: ChatEvent = JSON.parse(String(row.payload));
       return {
         id: Number(row.id),
@@ -432,6 +461,8 @@ export class Memory extends MemoryReader {
         event,
         attempts: Number(row.attempts) + 1,
         generation: Number(row.generation),
+        ...(started === undefined ? {} : { started }),
+        ...(row.wanted ? { wanted: true } : {}),
         ...(typeof row.url === 'string' ? { url: row.url } : {}),
         ...(row.schedule === null ? {} : { schedule: readSchedule(db, Number(row.schedule)) }),
         ...(row.api_call === null ? {} : { apiCall: readCall(db, Number(row.api_call)) }),
@@ -450,6 +481,11 @@ export class Memory extends MemoryReader {
       WHERE j.id=? AND j.attempts=? AND j.generation=? AND j.status='running' AND e.event_id=? AND j.kind=?`,
       )
       .get(job.id, job.attempts, job.generation, job.event.eventId, job.kind);
+  }
+
+  /** Keeps the decision to answer an untagged reply, so that no later try asks for it again. */
+  want(job: Job): void {
+    this.#db.prepare('UPDATE jobs SET wanted=1 WHERE id=?').run(job.id);
   }
 
   // Schedules and preferences change only together with the job that asked for it, after its
@@ -471,17 +507,23 @@ export class Memory extends MemoryReader {
     // A message that answers no tag waits out a longer outage, about 85 minutes, rather than get lost.
     const posted = job.kind === 'scheduled' || job.kind === 'outcome';
     const again = retry && job.attempts < (posted ? 6 : maxAttempts);
-    // Allow time for an offline service or a rate-limited background job to
-    // recover. Keep the interactive model retry short while chat is online.
-    const delay = job.kind === 'reply' && reason !== 'rpc_503' ? 1000 : 15_000;
+    if (!again && job.kind === 'reply') this.#unanswered.push(job.event.replyHandle!);
     this.#db
       .prepare('UPDATE jobs SET status=?,reason=?,ready=? WHERE id=?')
       .run(
         again ? 'queued' : 'failed',
         reason.slice(0, 1024),
-        again ? Date.now() + delay * 4 ** (job.attempts - 1) : 0,
+        again ? Date.now() + retryDelay(job, reason) : 0,
         job.id,
       );
+  }
+
+  /** Puts a job back for later. What it ran into says nothing about it, so no attempt is used up. */
+  postpone(job: Job, reason: string, ms: number): void {
+    if (!this.current(job)) return;
+    this.#db
+      .prepare("UPDATE jobs SET status='queued',attempts=attempts-1,reason=?,ready=? WHERE id=?")
+      .run(reason, Date.now() + ms, job.id);
   }
 
   enrich(job: Job, text: string, path: string): void {

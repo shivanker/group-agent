@@ -167,7 +167,7 @@ Optional. A member can then tag the agent to ask for something from a connected 
 4. Run `./agent doctor`, then `./agent restart` to recreate the gate, the core and the Baileys adapter. For GOWA also run `systemctl --user restart group-agent-gowa`. The adapter needs the setting to post outcomes.
 
 - The agent learns the connections and their descriptions from tool-permit. A change there shows within a minute, without a restart.
-- tool-permit holds a request for up to 45 seconds while the owner decides. Other tags wait during that time. When there is still no result, the agent tells the group what it asked the owner to approve. It posts the outcome as a reply to the request when there is one: the result, the denial with the owner's reason, or the expiry. By default a request expires after 20 minutes. After 25 minutes without any outcome the agent says that it is not known.
+- tool-permit holds a request for up to 45 seconds while the owner decides. Other tags wait during that time. Up to two requests of one message can wait, and none is sent when an answer has too little of its three minutes left. When there is still no result, the agent tells the group what it asked the owner to approve. It posts the outcome as a reply to the request when there is one: the result, the denial with the owner's reason, or the expiry. By default a request expires after 20 minutes. After 25 minutes without any outcome the agent says that it is not known.
 - A request is never sent twice. When the agent says that it does not know whether one was carried out, check at the service before you ask again.
 - An answer is cut to about 11,000 characters, and the agent knows when that happened. Ask for less at a time. Links in an answer cannot be posted to the group.
 - A scheduled task cannot send an API request.
@@ -184,7 +184,7 @@ Optional. A member can then tag the agent to ask for a reminder, a follow-up or 
 
 Members manage tasks in the chat: “what have you got scheduled?” and “cancel the standup reminder”. To change a task, ask the agent to cancel it and plan it again. Editing or deleting the message that asked for a task withdraws it without a notice.
 
-- A repeating task runs at most once an hour. A single task can be at most a year ahead. The group can have 20 tasks at a time.
+- A repeating task runs at most once an hour. A single task can be at most a year ahead. There is no limit on the number of tasks.
 - Each run is an answer by the smart model with the lookups an answer has, so it costs as much. A repeating check can stay silent when it has nothing to report.
 - A run that cannot be posted, for instance while WhatsApp is disconnected, is retried for about 85 minutes and then dropped. If the model could not write a single reminder in three tries, the agent posts the task's own wording instead, so the reminder is not lost. A repeating task waits for its next run.
 - Runs missed while the core was stopped collapse into one late run. The adapter accepts at most 30 scheduled messages an hour.
@@ -218,7 +218,7 @@ The running core serves aggregate counts and retries through its local socket. O
 
 Fix the cause first. The last command gives currently eligible failures a fresh attempt budget. Omit `--kind` to include all eligible background work. The kinds are `attachment`, `links`, `embed`, `consolidate` and `memory`, which is a pass over the memory pages. **A commit can generate provider charges.** Eligible counts can change between preview and commit. A successful new extract can refresh an existing embedding. Failed embeddings need their own retry. Replies, cancelled jobs, replaced revisions, deleted messages and work excluded by the running configuration are ineligible. The CLI also skips malformed or oversized media, unsupported non-audio formats and expired handles. Send a new supported file for those cases. Restart services to apply changed settings before retrying.
 
-Job failures log a trace, kind, attempt and safe reason. Use the trace in the viewer to find related requests. The worker makes up to three attempts for retryable failures. Changes to a source used in a reply or notebook update can trigger two more attempts, after one and four seconds. Another change discards the notebook update or prompts the member to try again. Editing or deleting the tag itself cancels the reply.
+Job failures log a trace, kind, attempt and safe reason. Use the trace in the viewer to find related requests. The worker makes up to three attempts for retryable failures. An answer to a member has three minutes for all of them together, and then the agent apologizes. When the gate reports that the daily budget for the smart model is used up, a tag gets a sentence that says so, and consolidation and passes over the memory pages try again every hour. Changes to a source used in a reply or notebook update can trigger two more attempts, after one and four seconds. Another change discards the notebook update or prompts the member to try again. Editing or deleting the tag itself cancels the reply.
 
 ## Build the memory pages
 

@@ -6,6 +6,10 @@ import { written } from './evidence.ts';
 import type { ApiCall, Job, Memory } from './memory/index.ts';
 import { redactKnown } from './redact.ts';
 
+/** How many requests of one message may wait for the owner at once. */
+export const maxWaiting = 2;
+/** The room for an outcome. The prompt that tells the group of it cannot shorten it. */
+const outcomeRoom = 60_000;
 /** tool-permit lets a call wait for 20 minutes. After this long, no outcome is expected. */
 const giveUpMs = 25 * 60_000;
 
@@ -32,7 +36,7 @@ export function told({ status, text }: ApiAnswer) {
           : status === 'uncertain'
             ? 'It is not certain yet whether this request was taken. If it was, it waits for the owner’s approval or is on its way.'
             : 'This request was approved and is on its way. Its result is not known yet.') +
-        ' Do not send it again and do not wait for it. Answer now: say in one line what you asked the owner to approve. The app posts the outcome later by itself.',
+        ' Do not send it again and do not wait for it: the app posts the outcome later by itself. Do what else the message asks for, then answer and say in one line what you asked the owner to approve.',
     };
   if (['sent', 'unknown', 'unresolved'].includes(status))
     return {
@@ -44,13 +48,19 @@ export function told({ status, text }: ApiAnswer) {
 }
 
 /** Sends one request, at most once for this message, whatever happens to the job afterwards. */
-export async function requestApi(memory: Memory, job: Job, gate: Gateway, request: ApiRequest) {
+export async function requestApi(
+  memory: Memory,
+  job: Job,
+  gate: Gateway,
+  request: ApiRequest,
+  room: number,
+) {
   const row = memory.startCall(job, request);
   if (row === undefined)
     return { error: 'This message has already sent exactly this request. It was not sent again.' };
   // A failure here can come after tool-permit took the request.
   const answer = await gate
-    .api(request)
+    .api(request, room)
     .then(clean)
     .catch(() => ({ status: 'unknown', text: '' }));
   memory.answerCall(row, answer);
@@ -67,7 +77,7 @@ export async function checkCalls(
     memory.waitingCalls().map(async (call) => {
       const { connection, method, path } = call.request;
       const answer = await gate(call)
-        .checkApi({ id: call.id!, connection, method, path })
+        .checkApi({ id: call.id!, connection, method, path }, outcomeRoom)
         .catch(() => undefined);
       if (signal?.aborted) return;
       // An error that names no call says nothing about this one.

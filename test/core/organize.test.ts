@@ -6,6 +6,7 @@ import type { Note } from '../../src/core/memory/index.ts';
 import { maxIndex, maxPage } from '../../src/core/memory/pages.ts';
 import { maxOperations, notesPerPass } from '../../src/core/organize.ts';
 import { runNext } from '../../src/core/worker.ts';
+import { maxCallTimeoutMs } from '../../src/shared/gateway.ts';
 import { RpcError } from '../../src/shared/rpc.ts';
 import { event, fixture } from '../memory/fixtures.ts';
 import { fakeGate, features, memoryFor, message } from './fixtures.ts';
@@ -20,8 +21,10 @@ function group(t: TestContext) {
   const prompts: Prompt[] = [];
   const script: Output[] = [];
   const gate = fakeGate({
-    complete: async ({ prompt }) => {
+    complete: async ({ prompt, timeoutMs }) => {
       prompts.push(JSON.parse(prompt));
+      // A reply with several pages takes longer than other calls may.
+      assert.equal(timeoutMs, prompts.at(-1)!.batch ? undefined : maxCallTimeoutMs);
       const next = script.shift();
       if (next === undefined) throw new Error('Unscripted model call');
       if (next instanceof Error) throw next;
@@ -450,7 +453,7 @@ test('a pass goes on after a reply that was cut off, and says to write less', as
   const lost = new RpcError(502);
   const read = { steps: [{ op: 'read', path: 'open.md' }] };
   await g.run('memory', lost, lost, read, lost, lost, (prompt) => {
-    assert.match(prompt.results[0].error, /cut off\. Write one page only/);
+    assert.match(prompt.results[0].error, /cut off\. Write fewer pages/);
     return { steps: [write('open.md', ['m1'], { notes: ['n1'] })], done: true };
   });
   assert.equal(g.memory.pages().length, 1);
