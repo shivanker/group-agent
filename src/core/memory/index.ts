@@ -518,11 +518,16 @@ export class Memory extends MemoryReader {
       );
   }
 
-  /** Puts a job back for later. What it ran into says nothing about it, so no attempt is used up. */
+  /**
+   * Puts a job back for later. What it ran into says nothing about it, so no attempt is used up,
+   * and the clock of a reply starts again.
+   */
   postpone(job: Job, reason: string, ms: number): void {
     if (!this.current(job)) return;
     this.#db
-      .prepare("UPDATE jobs SET status='queued',attempts=attempts-1,reason=?,ready=? WHERE id=?")
+      .prepare(
+        "UPDATE jobs SET status='queued',attempts=attempts-1,started=NULL,reason=?,ready=? WHERE id=?",
+      )
       .run(reason, Date.now() + ms, job.id);
   }
 

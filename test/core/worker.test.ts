@@ -409,6 +409,11 @@ test('the worker waits for reconnect, avoids wasted model work and never retries
       }),
   };
   memory.ingest(question(1, 'When?'));
+  // However long it takes, as long as the adapter still accepts the tag.
+  for (let wait = 0; wait < 20; wait++) {
+    assert.ok(await runNext(options));
+    t.mock.timers.tick(15_000);
+  }
   assert.ok(await runNext(options));
   assert.equal(calls, 0);
   status = 0;

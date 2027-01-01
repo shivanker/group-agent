@@ -127,7 +127,15 @@ async function work(options: WorkerOptions, job: Job, trace: string): Promise<Re
     case 'memory':
       return organize(memory, job, gate);
     case 'reply': {
-      await adapter.prepareReply?.(job.event.replyHandle!);
+      try {
+        await adapter.prepareReply?.(job.event.replyHandle!);
+      } catch (error) {
+        if (!(error instanceof RpcError && error.status === 503)) throw error;
+        // While WhatsApp is away nothing can be sent, not even an apology. Waiting costs neither a
+        // try nor time of the answer. Once the tag is too old, the adapter says so with a 410.
+        memory.postpone(job, 'rpc_503', 15_000);
+        return;
+      }
       if (!memory.current(job)) return;
       // A tag always gets an answer. For an untagged reply to the agent's own message, the
       // quick model first decides whether one is wanted.
