@@ -70,7 +70,7 @@ test('timestamps, transcripts and truncation', () => {
       { start: 65, end: 66, text: 'three' },
     ],
   };
-  assert.equal(formatTranscript(transcript, 1000), '[0:00] one two\n[1:05] three');
+  assert.equal(formatTranscript(transcript), '[0:00] one two\n[1:05] three');
 
   const emoji = 'ab😀cd';
   const cut = truncate(emoji.repeat(10), 16);
