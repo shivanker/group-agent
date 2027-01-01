@@ -35,7 +35,7 @@ async function execute(config: GateConfig, args: z.infer<typeof operation>) {
     case 'search':
       return searchWeb(config, args.trace, args.terms);
     case 'github': {
-      const { op: _op, trace, ...request } = args;
+      const { op: _op, trace, room: _room, ...request } = args;
       return github(config, trace, request);
     }
     case 'issue': {
@@ -45,11 +45,11 @@ async function execute(config: GateConfig, args: z.infer<typeof operation>) {
     case 'api-list':
       return apiConnections(config, args.trace);
     case 'api': {
-      const { op: _op, trace, ...request } = args;
+      const { op: _op, trace, room: _room, ...request } = args;
       return requestApi(config, trace, request);
     }
     case 'api-check': {
-      const { op: _op, trace, ...check } = args;
+      const { op: _op, trace, room: _room, ...check } = args;
       return checkApi(config, trace, check);
     }
     case 'complete':
