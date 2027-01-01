@@ -21,6 +21,7 @@ const defaults: Record<string, string> = {
   FETCH_IMPORTED_LINKS: 'false',
   SCHEDULES: 'false',
   TIMEZONE: 'UTC',
+  MAX_MEDIA_MB: '32',
   AUDIT_DAYS: '30',
   DAILY_BUDGET_USD: '20',
 };
@@ -172,6 +173,10 @@ export function readiness(mode: Mode, config: Record<string, string>): string[] 
     add(
       `TOOL_PERMIT_URL in ${file} must be blank or one address such as https://permit.example.com/mcp/home.`,
     );
+  // Mirrors mediaLimit in src/runtime/adapter.ts.
+  const media = get('MAX_MEDIA_MB');
+  if (!/^\d+$/.test(media) || +media < 1 || +media > 56)
+    add(`Set MAX_MEDIA_MB in ${file} to a whole number of MiB from 1 to 56.`);
   const days = get('AUDIT_DAYS');
   if (!/^\d+$/.test(days) || +days < 1 || +days > 3650)
     add(`Set AUDIT_DAYS in ${file} to a whole number of days from 1 to 3650.`);

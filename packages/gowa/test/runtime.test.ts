@@ -53,6 +53,8 @@ async function setup(t: TestContext) {
 
   const calls: string[] = [];
   const sent: unknown[] = [];
+  const reactions: unknown[] = [];
+  let reacting = true;
   const http = cleanup.use(
     createServer(async (req, res) => {
       calls.push(`${req.method} ${req.url}`);
@@ -62,6 +64,9 @@ async function setup(t: TestContext) {
       } else if (req.method === 'POST' && req.url === '/send/message') {
         sent.push(await json(req));
         res.end(JSON.stringify({ code: 'SUCCESS', results: { message_id: 'sent' } }));
+      } else if (req.method === 'POST' && req.url?.endsWith('/reaction')) {
+        reactions.push([req.url.split('/')[2], await json(req)]);
+        if (reacting) res.end(JSON.stringify({ code: 'SUCCESS', results: {} }));
       } else res.writeHead(404).end();
     }),
   );
@@ -77,6 +82,7 @@ async function setup(t: TestContext) {
     auth: 'test:local',
     webhookPort: 0,
     secret,
+    maxMediaBytes: 1024,
     dataDir,
     mediaDir,
     core,
@@ -136,6 +142,8 @@ async function setup(t: TestContext) {
     events,
     calls,
     sent,
+    reactions,
+    hangReactions: () => (reacting = false),
     client: adapterClient(adapter),
   };
 }
@@ -308,4 +316,52 @@ test('a planned message needs the setting and live mode, is checked, sent once a
   ]);
   const own = await next();
   assert.partialDeepStrictEqual(own, { fromMe: true, text: 'Standup for ＠123', quotedId: 'ONE' });
+});
+
+test('👀 marks a live tag until its reply, an untagged reply when the core asks, and nothing in intake', async (t) => {
+  const { start, stop, next, client, reactions } = await setup(t);
+  const on = { phone: groupId, emoji: '👀' };
+  const off = { phone: groupId, emoji: '' };
+  await (
+    await start('intake')
+  )({ id: 'OLD' });
+  await client.react!('a'.repeat(43), true);
+  await stop();
+  const post = await start('live');
+  assert.equal((await next()).origin, 'history');
+  await post();
+  const tag = await next();
+  await t.waitFor(() => assert.deepEqual(reactions, [['ONE', on]]));
+  await client.reply(tag.replyHandle!, 'Monday', trace);
+  await t.waitFor(() => assert.deepEqual(reactions.slice(1), [['ONE', off]]));
+  reactions.length = 0;
+  assert.equal((await next()).fromMe, true);
+
+  await post({ id: 'QUOTE', replied_to_id: 'sent', mentions: [], body: 'why?' });
+  const quote = await next();
+  await client.react!(quote.replyHandle!, true);
+  await t.waitFor(() => assert.deepEqual(reactions, [['QUOTE', on]]));
+  await client.react!(quote.replyHandle!, false);
+  await t.waitFor(() =>
+    assert.deepEqual(reactions, [
+      ['QUOTE', on],
+      ['QUOTE', off],
+    ]),
+  );
+});
+
+test('a reaction that GOWA never answers holds up neither the queue nor the reply', async (t) => {
+  const { start, next, client, reactions, hangReactions, sent } = await setup(t);
+  hangReactions();
+  const post = await start('live');
+  await post();
+  const tag = await next();
+  await t.waitFor(() => assert.equal(reactions.length, 1));
+  await post({ id: 'TWO', mentions: [] });
+  assert.equal((await next()).messageId, 'TWO');
+  const began = Date.now();
+  await client.reply(tag.replyHandle!, 'Monday', trace);
+  assert.ok(Date.now() - began < 3000);
+  assert.equal(sent.length, 1);
+  assert.equal(reactions.length, 1);
 });

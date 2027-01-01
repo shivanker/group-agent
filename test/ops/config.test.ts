@@ -191,6 +191,7 @@ test('readiness reports invalid settings and unsafe storage without values', { s
     QUICK_MODEL: '../model',
     AUDIT_DAYS: '0',
     DAILY_BUDGET_USD: '1001',
+    MAX_MEDIA_MB: '57',
   });
   write('operator', secret.toUpperCase());
   write('members', '');
@@ -209,6 +210,7 @@ test('readiness reports invalid settings and unsafe storage without values', { s
     /QUICK_MODEL/,
     /AUDIT_DAYS/,
     /DAILY_BUDGET_USD in \.env\.demo to US dollars from 0 to 1000/,
+    /MAX_MEDIA_MB/,
     /secrets\/demo\/operator must hold/,
     /secrets\/demo\/members must hold/,
     /Unsafe data\/demo\/ipc\/gate-core/,
@@ -217,7 +219,7 @@ test('readiness reports invalid settings and unsafe storage without values', { s
     /Missing secrets\/demo\/anthropic/,
   ])
     assert.equal(issues.filter((issue) => pattern.test(issue)).length, 1, String(pattern));
-  assert.equal(issues.length, 14);
+  assert.equal(issues.length, 15);
   assert.doesNotMatch(
     issues.join(),
     new RegExp(`${secret}|yes|gemini|Mars|\\.\\./model|${tmpdir()}`, 'i'),

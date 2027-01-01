@@ -73,6 +73,7 @@ services:
       DIRECT_TAGS_ONLY: '${DIRECT_TAGS_ONLY:-false}'
       SCHEDULES: '${SCHEDULES:-false}'
       TIMEZONE: ${TIMEZONE:-UTC}
+      MAX_MEDIA_MB: '${MAX_MEDIA_MB:-32}'
     secrets: [gate-core, core, adapter, import, members, operator]
     volumes:
       - ./data/${MODE:-demo}/core:/state
@@ -117,6 +118,7 @@ services:
     network_mode: none
     environment:
       <<: *identity
+      MAX_MEDIA_MB: '${MAX_MEDIA_MB:-32}'
       SCHEDULES: '${SCHEDULES:-false}'
       TOOL_PERMIT_URL: ${TOOL_PERMIT_URL:-}
     secrets: [gate-adapter, core, adapter]

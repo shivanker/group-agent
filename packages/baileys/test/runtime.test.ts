@@ -19,7 +19,7 @@ import {
   type downloadContentFromMessage,
 } from 'baileys';
 import qr from 'qrcode-terminal';
-import { InvalidCapability } from '../../../src/shared/adapter.ts';
+import { InvalidCapability, TooLarge } from '../../../src/shared/adapter.ts';
 import { type ChatEvent } from '../../../src/shared/event.ts';
 import { startBaileys } from '../src/index.ts';
 import { run, type Options } from '../src/runtime.ts';
@@ -53,12 +53,14 @@ function setup(t: TestContext, paired = true, now = () => 100_000) {
     db.close();
   }
   const events: ChatEvent[] = [];
+  const reactions: unknown[] = [];
   const options: Options = {
     groupId,
     dataDir,
     gateSocket: join(dataDir, 'fake.sock'),
     gateToken: 'test-only',
     pairing: false,
+    maxMediaBytes: 2 * 1024 * 1024,
     deliver: async (e) => {
       events.push(e);
     },
@@ -84,7 +86,13 @@ function setup(t: TestContext, paired = true, now = () => 100_000) {
             ev.emit('connection.update', { receivedPendingNotifications: true });
           },
           destroy: async () => ev.destroy(),
-          sendMessage: send,
+          // Kept apart from the texts, which most tests are about.
+          sendMessage: async (jid, content, options) => {
+            if (!('react' in content)) return send(jid, content, options);
+            assert.equal(jid, groupId);
+            reactions.push(content.react);
+            return undefined;
+          },
         };
       },
       download,
@@ -93,7 +101,7 @@ function setup(t: TestContext, paired = true, now = () => 100_000) {
     t.after(() => api.close());
     return { api, ev, config };
   }
-  return { start, events, options };
+  return { start, events, options, reactions };
 }
 
 test('startup requires pairing, with QR suppressed outside explicit terminal mode', async (t) => {
@@ -305,9 +313,9 @@ test('only a live scoped media handle can retrieve complete authenticated bytes'
   await setImmediate();
   streams[1]!.destroy(new Error('SECRET'));
   await failed;
-  const oversized = assert.rejects(api.media(handle), /unavailable/);
+  const oversized = assert.rejects(api.media(handle), TooLarge);
   const chunk = Buffer.alloc(1024 * 1024);
-  for (let i = 0; i < 33; i++) streams[2]!.write(chunk);
+  for (let i = 0; i < 3; i++) streams[2]!.write(chunk);
   streams[2]!.end();
   await oversized;
   const revoked = assert.rejects(api.media(handle), InvalidCapability);
@@ -925,4 +933,44 @@ test('a planned message goes out only when enabled, once per trace, and is recor
     { messageId: 'sent2', fromMe: true, text: 'No request left to quote' },
   ]);
   assert.equal(events[2]!.quotedId, undefined);
+});
+
+test('a tag carries 👀 until its reply was submitted, also when nobody knows whether it arrived', async (t) => {
+  const { events, start, reactions } = setup(t);
+  const { ev, api } = start(async () => {
+    throw new Error('timeout');
+  });
+  ev.emit('messages.upsert', { type: 'notify', messages: [frame] });
+  await t.waitFor(() => assert.deepEqual(reactions, [{ text: '👀', key }]));
+  await assert.rejects(api.reply(events[0]!.replyHandle!, 'Monday'), /unknown/);
+  await t.waitFor(() => assert.deepEqual(reactions.slice(1), [{ text: '', key }]));
+  // A reaction, such as one from the account's own phone, is no message for the core.
+  for (const fromMe of [true, false])
+    ev.emit('messages.upsert', {
+      type: 'notify',
+      messages: [
+        {
+          key: { ...key, id: 'reaction', fromMe },
+          messageTimestamp: 99,
+          message: { reactionMessage: { text: '👀', key } },
+        },
+      ],
+    });
+  await setImmediate();
+  assert.equal(events.length, 1);
+});
+
+test('what was left on a message is taken off once a restarted adapter is connected', async (t) => {
+  let now = 100_000;
+  const { events, start, reactions } = setup(t, true, () => now);
+  const first = start();
+  first.ev.emit('messages.upsert', { type: 'notify', messages: [frame] });
+  await t.waitFor(() => assert.equal(reactions.length, 1));
+  await first.api.close();
+  now += 620_000;
+  const { api } = start();
+  await t.waitFor(() => assert.deepEqual(reactions.slice(1), [{ text: '', key }]));
+  await api.react(events[0]!.replyHandle!, true);
+  await setImmediate();
+  assert.equal(reactions.length, 2);
 });

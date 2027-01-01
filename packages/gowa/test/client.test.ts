@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { json } from 'node:stream/consumers';
 import test, { type TestContext } from 'node:test';
+import { TooLarge } from '../../../src/shared/adapter.ts';
 import { gowaClient, readMedia } from '../src/client.ts';
 
 const config = {
@@ -109,11 +110,12 @@ test('media requires a single regular file with matching base64 SHA256 and bound
   const ref = { path: 'photo.jpg', sha256: createHash('sha256').update(bytes).digest('base64') };
   const file = join(dir, ref.path);
   await writeFile(file, bytes);
-  assert.deepEqual(await readMedia(dir, ref), bytes);
-  await assert.rejects(readMedia(dir, { ...ref, sha256: ref.sha256.slice(0, -1) }));
+  const limit = 1024;
+  assert.deepEqual(await readMedia(dir, ref, limit), bytes);
+  await assert.rejects(readMedia(dir, { ...ref, sha256: ref.sha256.slice(0, -1) }, limit));
   await symlink(file, join(dir, 'link'));
   await symlink(dir, join(root, 'alias'));
-  await assert.rejects(readMedia(join(root, 'alias'), ref));
+  await assert.rejects(readMedia(join(root, 'alias'), ref, limit));
   for (const path of [
     'link',
     '.',
@@ -123,8 +125,24 @@ test('media requires a single regular file with matching base64 SHA256 and bound
     '../media/photo.jpg',
     'a/../photo.jpg',
   ]) {
-    await assert.rejects(readMedia(dir, { ...ref, path }));
+    await assert.rejects(readMedia(dir, { ...ref, path }, limit));
   }
-  await truncate(file, 32 * 1024 * 1024 + 1);
-  await assert.rejects(readMedia(dir, ref), /Unsafe GOWA media file/);
+  await truncate(file, limit);
+  await assert.rejects(readMedia(dir, ref, limit), /Invalid GOWA media content/);
+  await truncate(file, limit + 1);
+  await assert.rejects(readMedia(dir, ref, limit), TooLarge);
+});
+
+test('a reaction names one message of the group, whatever its ID holds', async (t) => {
+  const posts: unknown[] = [];
+  const client = await standby(t, async (req, res) => {
+    posts.push([req.method, req.url, await json(req)]);
+    res.end(success({ message_id: 'sent', status: 'Reaction sent' }));
+  });
+  await client.react('ABC123', '👀');
+  await client.react('../send?x', '');
+  assert.deepEqual(posts, [
+    ['POST', '/message/ABC123/reaction', { phone: config.groupId, emoji: '👀' }],
+    ['POST', '/message/..%2Fsend%3Fx/reaction', { phone: config.groupId, emoji: '' }],
+  ]);
 });

@@ -6,6 +6,7 @@ import { parseEnv } from 'node:util';
 import { z } from 'zod';
 import { startGowa } from '../../packages/gowa/src/runtime.ts';
 import type { Endpoint } from '../shared/rpc.ts';
+import { mediaLimit } from './adapter.ts';
 
 process.umask(0o077);
 function endpoint(name: 'core' | 'gate-adapter' | 'adapter'): Endpoint {
@@ -24,6 +25,7 @@ async function main() {
       GOWA_MODE: z.enum(['intake', 'live']),
       SCHEDULES: z.enum(['true', 'false']).default('false'),
       TOOL_PERMIT_URL: z.string().default(''),
+      MAX_MEDIA_MB: z.string().optional(),
       GOWA_SELF_JID: z.string().regex(/^\d+@s\.whatsapp\.net$/),
       GOWA_SELF_LID: z
         .string()
@@ -46,6 +48,7 @@ async function main() {
     mode: env.GOWA_MODE,
     // The outcome of an API request is posted the same way as a planned message.
     schedules: env.SCHEDULES === 'true' || !!env.TOOL_PERMIT_URL,
+    maxMediaBytes: mediaLimit(env.MAX_MEDIA_MB),
     groupId: env.GROUP_ID,
     self: env.GOWA_SELF_JID,
     lid: env.GOWA_SELF_LID || undefined,

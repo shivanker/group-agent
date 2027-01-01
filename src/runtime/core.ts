@@ -9,7 +9,7 @@ import { validZone } from '../shared/schedule.ts';
 import { operatorToken } from '../shared/operator.ts';
 import { nativeVideoLimit, resolvePresets } from '../shared/presets.ts';
 import { listenLocal } from '../shared/rpc.ts';
-import { adapterClient } from './adapter.ts';
+import { adapterClient, mediaLimit } from './adapter.ts';
 import { demo, endpoint, flag, group, onShutdown, readSecret, run } from './common.ts';
 
 run(async () => {
@@ -61,7 +61,7 @@ run(async () => {
       memory,
       features,
       gate: (trace) => remoteGate(gate, trace),
-      adapter: adapterClient(endpoint('adapter')),
+      adapter: adapterClient(endpoint('adapter'), mediaLimit(process.env.MAX_MEDIA_MB)),
       spool,
     },
     stop.signal,

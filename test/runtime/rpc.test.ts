@@ -4,17 +4,19 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { coreServer } from '../../src/core/server.ts';
-import { adapterClient, adapterServer, delivery } from '../../src/runtime/adapter.ts';
+import { adapterClient, adapterServer, delivery, mediaLimit } from '../../src/runtime/adapter.ts';
 import { importText } from '../../src/runtime/import.ts';
 import { gateServers } from '../../src/gate/server.ts';
 import { Audit, newTrace } from '../../src/gate/audit.ts';
 import { Sources } from '../../src/gate/sources.ts';
-import { callLocal, listenLocal } from '../../src/shared/rpc.ts';
+import { callLocal, listenLocal, rpcServer } from '../../src/shared/rpc.ts';
 import {
   AdapterUnavailable,
   AmbiguousSend,
   InvalidCapability,
+  maxOutgoing,
   Throttled,
+  TooLarge,
 } from '../../src/shared/adapter.ts';
 import { fakeGate, memoryFor, message, question } from '../core/fixtures.ts';
 
@@ -207,18 +209,18 @@ test('a planned message has no route unless the transport offers one, and its li
   let connected = true;
   const { adapter } = await setup(t, false, {
     connected: () => connected,
-    post: async (text, _trace, quotedId) => {
+    post: async (text, _trace, quotedId, scheduled) => {
       if (text === 'again') throw new InvalidCapability();
       if (text === 'flood') throw new Throttled();
-      posted.push([text, quotedId]);
+      posted.push([text, quotedId, scheduled]);
     },
   });
   const client = adapterClient(adapter);
-  await client.post!('Standup in ten minutes', newTrace(), 'message-1');
+  await client.post!('Standup in ten minutes', newTrace(), 'message-1', true);
   await client.post!('Read https://evil.example/unposted', newTrace());
   assert.deepEqual(posted, [
-    ['Standup in ten minutes', 'message-1'],
-    ['I couldn’t verify a link in my answer, so I’ve withheld it.', undefined],
+    ['Standup in ten minutes', 'message-1', true],
+    ['I couldn’t verify a link in my answer, so I’ve withheld it.', undefined, undefined],
   ]);
   await assert.rejects(client.post!('again', newTrace()), { status: 410 });
   await assert.rejects(client.post!('flood', newTrace()), { status: 429 });
@@ -226,4 +228,68 @@ test('a planned message has no route unless the transport offers one, and its li
   connected = false;
   await assert.rejects(client.post!('Standup', newTrace()), { status: 503 });
   assert.equal(posted.length, 2);
+});
+
+test('media above the limit fails for good, whichever side notices', async (t) => {
+  const bytes = Buffer.alloc(1024 * 1024 + 1);
+  const { adapter } = await setup(t, false, {
+    media: async (handle) => {
+      if (handle.startsWith('l')) throw new TooLarge();
+      return bytes;
+    },
+  });
+  const client = adapterClient(adapter, mediaLimit('1'));
+  await assert.rejects(client.media('l'.repeat(32)), { status: 413 });
+  await assert.rejects(client.media('a'.repeat(32)), { status: 413 });
+  assert.equal((await adapterClient(adapter).media('a'.repeat(32))).length, bytes.length);
+  assert.equal(mediaLimit(''), 32 * 1024 * 1024);
+  for (const setting of ['0', '57', '1.5', 'many']) assert.throws(() => mediaLimit(setting));
+});
+
+test('a reaction has a route where the transport offers one, and the caller never hears of a failure', async (t) => {
+  const plain = await setup(t);
+  await adapterClient(plain.adapter).react!('a'.repeat(32), true);
+
+  const seen: unknown[] = [];
+  const { adapter } = await setup(t, false, {
+    react: async (handle, on) => {
+      seen.push([handle, on]);
+    },
+  });
+  const client = adapterClient(adapter);
+  await client.react!('a'.repeat(32), true);
+  await client.react!('a'.repeat(32), false);
+  await client.react!('not a handle', true);
+  assert.deepEqual(seen, [
+    ['a'.repeat(32), true],
+    ['a'.repeat(32), false],
+  ]);
+  await assert.rejects(callLocal(adapter, '/v1/react', { handle: 'a'.repeat(32) }), {
+    status: 400,
+  });
+});
+
+test('a reply may be as long as the shared limit allows and no longer', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'long-'));
+  const gate = { token: 'g'.repeat(32), socketPath: join(dir, 'gate') };
+  const adapter = { token: 'a'.repeat(32), socketPath: join(dir, 'adapter') };
+  const sent: number[] = [];
+  const checker = rpcServer({ '/v1/check-reply': { token: gate.token, run: () => null } });
+  const reply = async (_: string, text: string) => {
+    sent.push(text.length);
+  };
+  const sender = adapterServer({ media: async () => Buffer.alloc(0), reply }, adapter.token, gate);
+  t.after(() => {
+    sender.close();
+    checker.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await listenLocal(checker, gate.socketPath);
+  await listenLocal(sender, adapter.socketPath);
+  const client = adapterClient(adapter);
+  await client.reply('a'.repeat(32), 'x'.repeat(maxOutgoing), newTrace());
+  await assert.rejects(client.reply('a'.repeat(32), 'x'.repeat(maxOutgoing + 1), newTrace()), {
+    status: 400,
+  });
+  assert.deepEqual(sent, [maxOutgoing]);
 });

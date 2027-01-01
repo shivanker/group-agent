@@ -3,7 +3,9 @@ import {
   AdapterUnavailable,
   AmbiguousSend,
   InvalidCapability,
+  maxOutgoing,
   Throttled,
+  TooLarge,
   type Adapter,
 } from '../shared/adapter.ts';
 import { eventSchema, handle, id, type ChatEvent } from '../shared/event.ts';
@@ -11,7 +13,14 @@ import { traceId } from '../shared/gateway.ts';
 import { postFromEvent } from '../shared/provenance.ts';
 import { callLocal, rpcServer, RpcError, type Endpoint } from '../shared/rpc.ts';
 
-export function adapterClient(endpoint: Endpoint): Adapter {
+// 56 MiB is what the core's scratch space takes.
+const mediaMiB = z.coerce.number().int().min(1).max(56);
+/** Reads MAX_MEDIA_MB, which the core and the adapter must agree on. */
+export function mediaLimit(setting?: string) {
+  return mediaMiB.parse(setting || 32) * 1024 * 1024;
+}
+
+export function adapterClient(endpoint: Endpoint, maxMediaBytes = mediaLimit()): Adapter {
   return {
     async prepareReply(handle) {
       await callLocal(endpoint, '/v1/prepare-reply', { handle }, { timeoutMs: 5000 });
@@ -21,7 +30,7 @@ export function adapterClient(endpoint: Endpoint): Adapter {
         endpoint,
         '/v1/media',
         { handle },
-        { binary: true, limit: 32 * 1024 * 1024 },
+        { binary: true, limit: maxMediaBytes },
       );
       if (!Buffer.isBuffer(result)) throw new RpcError(502);
       return result;
@@ -29,8 +38,11 @@ export function adapterClient(endpoint: Endpoint): Adapter {
     async reply(handle, text, trace) {
       await callLocal(endpoint, '/v1/reply', { handle, text, trace });
     },
-    async post(text, trace, quotedId) {
-      await callLocal(endpoint, '/v1/scheduled-post', { text, trace, quotedId });
+    async post(text, trace, quotedId, scheduled) {
+      await callLocal(endpoint, '/v1/scheduled-post', { text, trace, quotedId, scheduled });
+    },
+    async react(handle, on) {
+      await callLocal(endpoint, '/v1/react', { handle, on }, { timeoutMs: 5000 }).catch(() => {});
     },
   };
 }
@@ -64,10 +76,11 @@ export function adapterServer(
       if (error instanceof AmbiguousSend) throw new RpcError(409);
       if (error instanceof AdapterUnavailable) throw new RpcError(503);
       if (error instanceof Throttled) throw new RpcError(429);
+      if (error instanceof TooLarge) throw new RpcError(413);
       throw error;
     }
   }
-  const outgoing = z.string().trim().min(1).max(8000);
+  const outgoing = z.string().trim().min(1).max(maxOutgoing);
   // Every link in outgoing text must pass the gate, or the text is replaced.
   async function checked(input: string, trace: string) {
     if (adapter.connected && !adapter.connected()) throw new RpcError(503);
@@ -118,12 +131,27 @@ export function adapterServer(
         token,
         run: async (body: unknown) => {
           const parsed = z
-            .strictObject({ text: outgoing, trace: traceId, quotedId: id.optional() })
+            .strictObject({
+              text: outgoing,
+              trace: traceId,
+              quotedId: id.optional(),
+              scheduled: z.boolean().optional(),
+            })
             .safeParse(body);
           if (!parsed.success) throw new RpcError(400);
-          const { trace, quotedId } = parsed.data;
+          const { trace, quotedId, scheduled } = parsed.data;
           const text = await checked(parsed.data.text, trace);
-          await invoke(() => adapter.post!(text, trace, quotedId));
+          await invoke(() => adapter.post!(text, trace, quotedId, scheduled));
+        },
+      },
+    }),
+    ...(adapter.react && {
+      '/v1/react': {
+        token,
+        run: async (body: unknown) => {
+          const parsed = z.strictObject({ handle, on: z.boolean() }).safeParse(body);
+          if (!parsed.success) throw new RpcError(400);
+          await adapter.react!(parsed.data.handle, parsed.data.on);
         },
       },
     }),
