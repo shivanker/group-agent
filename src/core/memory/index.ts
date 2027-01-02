@@ -8,6 +8,7 @@ import {
   type ChatEvent,
 } from '../../shared/event.ts';
 import { postedUrls } from '../../shared/links.ts';
+import type { AgentRequest } from '../../shared/agents.ts';
 import type { ApiAnswer, ApiRequest } from '../../shared/permit.ts';
 import { steadyNow } from '../clock.ts';
 import {
@@ -391,7 +392,7 @@ export class Memory extends MemoryReader {
    * Records an API request before it leaves. Returns nothing if this message already sent the
    * same one, so that no retry of the job and no second thought of the model repeats it.
    */
-  startCall(job: Job, request: ApiRequest, now = Date.now()): number | undefined {
+  startCall(job: Job, request: ApiRequest | AgentRequest, now = Date.now()): number | undefined {
     return transaction(this.#db, () => startCall(this.#db, job.id, request, now));
   }
 
@@ -496,6 +497,14 @@ export class Memory extends MemoryReader {
   /** Keeps the decision to answer an untagged reply, so that no later try asks for it again. */
   want(job: Job): void {
     this.#db.prepare('UPDATE jobs SET wanted=1 WHERE id=?').run(job.id);
+  }
+
+  /**
+   * Records, before it is asked for, that this job asks for a voice call. False when it or an
+   * earlier try of it already did, also across a restart.
+   */
+  askForCall(job: Job): boolean {
+    return this.#db.prepare('UPDATE jobs SET rang=1 WHERE id=? AND rang=0').run(job.id).changes > 0;
   }
 
   // Schedules and preferences change only together with the job that asked for it, after its

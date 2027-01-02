@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { instructions, oneToOne } from '../../src/core/answer.ts';
+import { askedInstructions } from '../../src/core/asked.ts';
 import * as consolidate from '../../src/core/consolidate.ts';
 import { forChat } from '../../src/core/direct.ts';
 import { Memory } from '../../src/core/memory/index.ts';
@@ -133,12 +134,20 @@ test('every one-to-one rewording still matches, and no group or member wording i
     text,
   }));
   const prompts = [
-    ...(['question', 'run', 'outcome'] as const).map((occasion) => ({
-      text: instructions(true, true, true, occasion, persona, (text) =>
-        forChat(group, text, oneToOne),
+    ...(['question', 'run', 'outcome', 'agentOutcome'] as const).map((occasion) => ({
+      text: instructions(
+        true,
+        true,
+        true,
+        occasion,
+        persona,
+        (text) => forChat(group, text, oneToOne),
+        { calls: true, agents: true, spoken: true },
       ),
       rewording: oneToOne,
     })),
+    // Another agent's question is worded for the chat the same way, by the same pairs.
+    { text: askedInstructions('master', group, persona), rewording: oneToOne },
     { text: organize.system, rewording: organize.oneToOne },
     { text: consolidate.system, rewording: consolidate.oneToOne },
   ];

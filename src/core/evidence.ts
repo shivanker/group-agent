@@ -57,13 +57,14 @@ const marks = 100;
 // it contains chat identifiers, transport capabilities and mention metadata.
 export class Evidence {
   readonly #memory: Memory;
-  readonly #job: Job;
+  /** Without a job, as for another agent's question, nothing is observed and nothing written. */
+  readonly #job: Job | undefined;
   readonly #refs = new Map<string, string>();
   readonly #items = new Map<string, Passage>();
   readonly #urls: string[] = [];
   readonly #whole = new WeakMap<Part, { number: number; text: string; hit: number }>();
   readonly #includeLinks: boolean;
-  constructor(memory: Memory, job: Job, includeLinks = false) {
+  constructor(memory: Memory, job: Job | undefined, includeLinks = false) {
     this.#memory = memory;
     this.#job = job;
     this.#includeLinks = includeLinks;
@@ -85,7 +86,7 @@ export class Evidence {
   }
   #reference(item: Passage) {
     const { event } = item;
-    if (!this.#refs.has(event.messageId)) this.#memory.observe(this.#job, event);
+    if (this.#job && !this.#refs.has(event.messageId)) this.#memory.observe(this.#job, event);
     const ref = this.#refs.get(event.messageId) ?? 'm' + (this.#refs.size + 1);
     this.#refs.set(event.messageId, ref);
     this.#items.set(ref, item);
