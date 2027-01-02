@@ -13,9 +13,9 @@ import { user, type Incoming } from '../../../src/transport/queue.ts';
 export const isVoice = (messageId: string) => messageId.startsWith('voice-');
 
 const callId = z.string().regex(/^c-[A-Za-z0-9_-]{8,64}$/);
-const lineId = z.string().regex(/^[A-Za-z0-9_-]{1,32}$/);
+// The router's limits. A blank line is skipped rather than refusing the whole batch.
+const lineId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 const person = z.string().regex(/^\d{6,15}@s\.whatsapp\.net$/);
-const text = z.string().trim().min(1).max(2_000);
 const request = z.discriminatedUnion('op', [
   z.object({ op: z.literal('brief'), callId, reason: z.string().max(300).nullable() }),
   z.object({
@@ -27,8 +27,8 @@ const request = z.discriminatedUnion('op', [
         z.object({
           id: lineId,
           speaker: z.enum(['caller', 'agent']),
-          text,
-          at: z.number().int().nonnegative(),
+          text: z.string().max(2_000),
+          at: z.number().nonnegative().transform(Math.round),
         }),
       )
       .max(20),
@@ -38,7 +38,7 @@ const request = z.discriminatedUnion('op', [
     callId,
     sender: person,
     id: lineId,
-    text,
+    text: z.string().min(1).max(4_000),
     deadlineMs: z.number().int().min(5_000).max(60_000),
   }),
   z.object({ op: z.literal('ended'), callId }),
@@ -119,6 +119,7 @@ export function voiceCalls(options: {
           let added = false;
           for (const turn of call.turns) {
             const fromMe = turn.speaker === 'agent';
+            if (!turn.text.trim()) continue;
             // A repeated line is a duplicate, as a repeated webhook is.
             if (
               options.accept(line(prefix + turn.id, call.sender, fromMe, turn.text, turn.at, false))

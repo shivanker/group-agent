@@ -68,7 +68,10 @@ async function setup(t: TestContext, chat = groupId) {
   const sent: unknown[] = [];
   const reactions: unknown[] = [];
   let connected = true;
-  let routerAnswer: (path: string, body: unknown) => [number, unknown] = () => [404, ''];
+  let routerAnswer: (
+    path: string,
+    body: unknown,
+  ) => [number, unknown] | Promise<[number, unknown]> = () => [404, ''];
   const read = async (req: IncomingMessage) =>
     req.method === 'POST' ? await json(req) : undefined;
   const http = cleanup.use(
@@ -97,7 +100,7 @@ async function setup(t: TestContext, chat = groupId) {
         reactions.push(path);
         res.end(JSON.stringify({ code: 'SUCCESS', results: {} }));
       } else {
-        const [status, reply] = routerAnswer(`${req.method} ${path}`, body);
+        const [status, reply] = await routerAnswer(`${req.method} ${path}`, body);
         res.writeHead(status).end(typeof reply === 'string' ? reply : JSON.stringify(reply));
       }
     }),
@@ -277,6 +280,13 @@ test('call lines become history messages of the chat with voice- IDs, once each,
   assert.equal(posts.length, 2);
   // A repeated batch adds nothing.
   assert.equal((await signed('/voice', body)).status, 200);
+  // The router's limits: ids of up to 64 characters, any time in milliseconds, and a blank line,
+  // which is skipped rather than refusing the batch.
+  const long = 'x'.repeat(64);
+  const limits = turns([long, 'caller', 'One more thing'], ['t4', 'caller', '  ']);
+  limits.turns[0]!.at += 0.5;
+  assert.equal((await signed('/voice', limits)).status, 200);
+  assert.equal((await next()).messageId, `voice-${callId}-${long}`);
   // A GOWA message with such an ID is dropped, so it cannot take a line's place.
   await message(`voice-${callId}-t3`);
   await message('AFTER');
@@ -308,6 +318,12 @@ test('a question on a call is answered to the call, without WhatsApp and without
   await client.reply(event.replyHandle, 'Friday at the boathouse.', trace);
   assert.deepEqual(await answer, { status: 200, body: { answer: 'Friday at the boathouse.' } });
   await assert.rejects(client.reply(event.replyHandle, 'again', trace), { status: 410 });
+  // A question as long as the router lets through.
+  const long = signed('/voice', { ...ask('q2'), text: 'w'.repeat(4_000) });
+  const second = await next();
+  assert.equal(second.text.length, 4_000);
+  await client.reply(second.replyHandle!, 'Yes.', trace);
+  assert.deepEqual((await long).body, { answer: 'Yes.' });
   assert.deepEqual(sent, []);
   assert.deepEqual(reactions, []);
 });
@@ -384,16 +400,20 @@ test('a brief is fetched from the core, and intake answers no question', async (
 });
 
 test("call_me asks the router only for another member's message that the chat has", async (t) => {
-  const { start, next, message, client, routed, setRouter } = await setup(t);
-  setRouter((path) =>
-    path === 'POST /agent/call' ? [200, { status: 'ringing', callId }] : [404, ''],
-  );
+  const { start, next, message, client, routed, setRouter, signed, briefs } = await setup(t);
+  // The router fetches the brief from the adapter before it answers the adapter's own call.
+  setRouter(async (path) => {
+    if (path !== 'POST /agent/call') return [404, ''];
+    const brief = await signed('/voice', { op: 'brief', callId, reason: 'Talk it through' });
+    return brief.status === 200 ? [200, { status: 'ringing', callId }] : [502, ''];
+  });
   await start({ calls: true });
   const refused = { status: 'refused', why: 'sender_unknown' };
   assert.deepEqual(await client.callMe!('NEVER', 'Talk it through', trace), refused);
   await message('ONE');
   const tag = await next();
   assert.deepEqual(await client.callMe!('ONE', 'Talk it through', trace), { status: 'ringing' });
+  assert.deepEqual(briefs, [{ reason: 'Talk it through' }]);
   assert.deepEqual(routed(), [
     {
       path: 'POST /agent/call',
@@ -415,11 +435,16 @@ test("call_me asks the router only for another member's message that the chat ha
     status: 'refused',
     why: 'quiet_hours',
   });
-  setRouter(() => [500, '']);
-  assert.deepEqual(await client.callMe!('ONE', 'Talk it through', trace), {
-    status: 'refused',
-    why: 'voice_down',
-  });
+  // The router refuses with 403 when it, the agent or the chat is off, and 502 without a brief.
+  for (const answer of [403, 502, 500].map((status): [number, unknown] => [status, ''])) {
+    setRouter(() => answer);
+    assert.deepEqual(await client.callMe!('ONE', 'Talk it through', trace), {
+      status: 'refused',
+      why: 'voice_down',
+    });
+  }
+  setRouter(() => [200, { status: 'maybe' }]);
+  assert.equal((await client.callMe!('ONE', 'Talk it through', trace)).why, 'voice_down');
   await assert.rejects(client.callMe!('ONE', '', trace), { status: 400 });
 });
 
