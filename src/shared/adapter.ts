@@ -1,3 +1,6 @@
+import type { AgentPeer, AgentRequest, CallAnswer } from './agents.ts';
+import type { ApiAnswer } from './permit.ts';
+
 /** The longest text a transport takes: a reply of 8,000 characters with its sources. */
 export const maxOutgoing = 10_000;
 
@@ -18,6 +21,17 @@ export type Adapter = {
    * for a tag and when the reply is sent. It never throws, because nothing waits for a reaction.
    */
   react?(handle: string, on: boolean): Promise<void>;
+  /**
+   * Asks for a voice call with whoever sent this message. It names no number: the router works
+   * out who to ring and whether a call is allowed. Absent unless the operator enabled calls.
+   */
+  callMe?(messageId: string, reason: string, trace: string): Promise<CallAnswer>;
+  /** The agents this one may ask or hand a task to. Absent unless the operator enabled it. */
+  agentPeers?(trace: string): Promise<AgentPeer[]>;
+  /** Sends a question or a task to another agent and holds briefly for its answer. */
+  agentRequest?(request: AgentRequest & { trace: string }): Promise<ApiAnswer>;
+  /** Reads how a request that was still open has ended. */
+  agentCheck?(agent: string, id: string, trace: string): Promise<ApiAnswer>;
 };
 
 export class InvalidCapability extends Error {}

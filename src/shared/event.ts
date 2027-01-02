@@ -48,6 +48,8 @@ export const eventSchema = z.strictObject({
   quotesSelf: z.boolean().optional(),
   attachments: z.array(attachmentSchema).max(16),
   replyHandle: handle.optional(),
+  /** Only the adapter sets this, for a line or a question spoken on a voice call. */
+  voice: z.literal(true).optional(),
 });
 
 export type Attachment = z.infer<typeof attachmentSchema>;
