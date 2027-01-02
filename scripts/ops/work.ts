@@ -3,21 +3,21 @@ import { join } from 'node:path';
 import type { Memory } from '../../src/core/memory/index.ts';
 import { operatorToken } from '../../src/shared/operator.ts';
 import { callLocal, RpcError } from '../../src/shared/rpc.ts';
-import { type Invocation, OperatorError } from './args.ts';
+import { cli, type Invocation, OperatorError } from './args.ts';
 import { compose } from './compose.ts';
-import { type Mode } from './config.ts';
+import { modeOf } from './layout.ts';
 
 function operator(
-  mode: Mode,
+  instance: string,
   config: Record<string, string>,
   route: '/v1/jobs' | '/v1/retry-failed' | '/v1/build-memory',
   request?: { commit: boolean; kind?: string },
 ) {
   const token = operatorToken(
-    readFileSync('secrets/' + mode + '/operator', 'utf8').trim(),
-    mode === 'demo' ? 'synthetic' : config.GROUP_ID!,
+    readFileSync('secrets/' + instance + '/operator', 'utf8').trim(),
+    modeOf(instance) === 'demo' ? 'synthetic' : config.GROUP_ID!,
   );
-  const endpoint = { socketPath: 'data/' + mode + '/ipc/core/api.sock', token };
+  const endpoint = { socketPath: 'data/' + instance + '/ipc/core/api.sock', token };
   return callLocal(endpoint, route, request ?? null, { timeoutMs: 15000 }).catch((error) => {
     if (error instanceof RpcError && error.status === 403)
       throw new OperatorError(
@@ -28,23 +28,27 @@ function operator(
         'Cannot confirm the change. Check core health and jobs before trying again.',
       );
     throw new OperatorError(
-      'Core unavailable. Check status or start it with ./agent ' +
-        (mode === 'demo' ? '--demo start.' : 'start --core-only.'),
+      'Core unavailable. Check status or start it with ' +
+        cli(instance) +
+        (modeOf(instance) === 'demo' ? 'start.' : 'start --core-only.'),
     );
   });
 }
 
-export async function jobSummary(mode: Mode, config: Record<string, string>) {
-  const result = (await operator(mode, config, '/v1/jobs')) as ReturnType<Memory['jobs']>;
+export async function jobSummary(instance: string, config: Record<string, string>) {
+  const result = (await operator(instance, config, '/v1/jobs')) as ReturnType<Memory['jobs']>;
   if (!Array.isArray(result?.counts) || !Number.isSafeInteger(result.retryable))
     throw new OperatorError('Unexpected response from the core. Check its version.');
   return result;
 }
 
-export async function queue({ mode, command, values }: Invocation, config: Record<string, string>) {
+export async function queue(
+  { instance, mode, command, values }: Invocation,
+  config: Record<string, string>,
+) {
   if (command === 'jobs') {
-    const summary = await jobSummary(mode, config);
-    console.info('Jobs on current messages (' + mode + ')');
+    const summary = await jobSummary(instance, config);
+    console.info('Jobs on current messages (' + instance + ')');
     for (const row of summary.counts)
       console.info(
         row.kind.padEnd(14) +
@@ -57,10 +61,10 @@ export async function queue({ mode, command, values }: Invocation, config: Recor
   } else if (command === 'build-memory') {
     const commit = !!values.commit;
     if (mode === 'live' && commit) console.error('Filing notes can incur provider charges.');
-    const { notes, queued } = (await operator(mode, config, '/v1/build-memory', {
+    const { notes, queued } = (await operator(instance, config, '/v1/build-memory', {
       commit,
     })) as ReturnType<Memory['buildPages']>;
-    console.info(notes, 'notes are not on a memory page (' + mode + ').');
+    console.info(notes, 'notes are not on a memory page (' + instance + ').');
     console.info(
       queued
         ? 'Filing them in the background. Run this again without --commit to see what is left.'
@@ -71,7 +75,7 @@ export async function queue({ mode, command, values }: Invocation, config: Recor
   } else {
     const commit = !!values.commit;
     if (mode === 'live' && commit) console.error('Requeued work can incur provider charges.');
-    const result = (await operator(mode, config, '/v1/retry-failed', {
+    const result = (await operator(instance, config, '/v1/retry-failed', {
       commit,
       kind: values.kind,
     })) as ReturnType<Memory['retryFailed']>;
@@ -79,7 +83,7 @@ export async function queue({ mode, command, values }: Invocation, config: Recor
       commit ? 'Requeued' : 'Preview',
       commit ? result.retried : result.eligible,
       values.kind ?? 'background',
-      'jobs (' + mode + ').',
+      'jobs (' + instance + ').',
     );
     if (!commit)
       console.info(
@@ -103,7 +107,10 @@ function openExport(path: string) {
   }
 }
 
-export function importChat({ mode, values, argument }: Invocation, config: Record<string, string>) {
+export function importChat(
+  { instance, mode, values, argument }: Invocation,
+  config: Record<string, string>,
+) {
   // An extracted export folder holds _chat.txt next to its media. Mount it read-only for the tool.
   const folder =
     argument && argument !== '-' && statSync(argument, { throwIfNoEntry: false })?.isDirectory()
@@ -122,7 +129,7 @@ export function importChat({ mode, values, argument }: Invocation, config: Recor
     if (mode === 'live' && values.commit)
       console.error('Committed history can incur provider charges.');
     compose(
-      mode,
+      instance,
       config,
       [
         'run',

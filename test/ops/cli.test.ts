@@ -34,6 +34,7 @@ function fixture(t: TestContext) {
     '.env.example',
     'scripts/agent.ts',
     'scripts/setup.ts',
+    'deploy/group-agent-gowa.service',
     ...readdirSync(ops)
       .filter((f) => f.endsWith('.ts'))
       .map((f) => 'scripts/ops/' + f),
@@ -50,6 +51,7 @@ function fixture(t: TestContext) {
 const fs = require('node:fs');
 const args=process.argv.slice(2);
 if(args[0]==='ps'){
+  fs.appendFileSync('projects',args[args.indexOf('--filter')+1]+'\\n');
   if(args.some(a=>a.startsWith('volume='))&&fs.existsSync('mounted'))console.log('other-project');
   for(const service of JSON.parse(fs.readFileSync('running','utf8'))) console.log(JSON.stringify([process.cwd(),service,'running','Up (healthy)',service==='pair'?'True':'False','1'.repeat(64),'healthy']));
   if(fs.existsSync('exited'))console.log(JSON.stringify([process.cwd(),'import','exited','Exited','True','2'.repeat(64),'none']));
@@ -387,5 +389,113 @@ test(
     const { calls, output } = run(['update'], 1);
     assert.match(output, /unsafe/);
     assert(!calls.some((call) => call.includes('down')));
+  },
+);
+
+test(
+  'a second instance has its own project, files, ports and unit, and live is unchanged',
+  { skip },
+  (t) => {
+    const { configure, path, run } = fixture(t);
+    configure('gowa');
+    const two = ['--instance', 't-two'];
+    const projects = () => readFileSync(path('projects'), 'utf8').trim().split('\n');
+    assert.match(run([...two, 'doctor'], 1).output, /Missing \.env\.t-two/);
+    assert.match(run([...two, 'setup'], 1).output, /with a viewer port and a webhook port/);
+    const ports = (viewer: string, webhook: string) => [
+      ...two,
+      'setup',
+      '--viewer-port',
+      viewer,
+      '--webhook-port',
+      webhook,
+    ];
+    assert.match(
+      run(ports('4670', '3012'), 1).output,
+      /GOWA_WEBHOOK_PORT 3012 in \.env\.t-two is also used by the instance live/,
+    );
+    assert(!existsSync(path('.env.t-two')));
+    assert.match(run(ports('4670', '3020')).output, /unit/);
+    assert.match(run(ports('4671', '3021'), 1).output, /already exists/);
+    writeFileSync(
+      path('.env.t-two'),
+      readFileSync(path('.env.t-two'), 'utf8')
+        .replace('GROUP_ID=', 'GROUP_ID=123456@g.us')
+        .replace('WHATSAPP_TRANSPORT=baileys', 'WHATSAPP_TRANSPORT=gowa')
+        .replace('GOWA_ENV_FILE=', 'GOWA_ENV_FILE=/srv/router/t-two.env'),
+    );
+    writeFileSync(path('secrets/t-two/openai'), 'SYNTHETIC_KEY');
+
+    rmSync(path('projects'), { force: true });
+    assert.match(run([...two, 'doctor']).output, /group-agent-gowa-t-two/);
+    const start = run([...two, 'start']).calls[0]!;
+    assert.equal(start[start.indexOf('--project-name') + 1], 'group-agent-t-two');
+    assert.deepEqual(start.slice(-3), ['gate', 'core', 'viewer']);
+    assert.match(run([...two, 'viewer']).output, /127\.0\.0\.1:4670/);
+    assert.match(run([...two, 'status']).output, /group-agent-t-two/);
+    assert.match(run([...two, 'backup']).output, /Verified private backup/);
+    assert(
+      projects().every(
+        (filter) =>
+          filter === 'label=com.docker.compose.project=group-agent-t-two' ||
+          filter.startsWith('volume=' + path('data/t-two')),
+      ),
+    );
+    const [copy] = readdirSync(path('private/backups'));
+    assert.match(copy!, /^t-two-/);
+    const manifest = JSON.parse(
+      readFileSync(path(`private/backups/${copy}/manifest.json`), 'utf8'),
+    ) as { mode: string; entries: [string, string][] };
+    assert.equal(manifest.mode, 't-two');
+    assert(manifest.entries.every(([name]) => /^(?:\.env\.|data\/|secrets\/)t-two\b/.test(name)));
+
+    // Live keeps its project, port, commands and unit.
+    const live = run(['start']).calls[0]!;
+    assert.equal(live[live.indexOf('--project-name') + 1], 'group-agent-live');
+    assert.match(run(['viewer']).output, /127\.0\.0\.1:4664/);
+    const app = path('');
+    const unit = (args: string[]) => run([...args, 'unit']).output;
+    const first = unit([]);
+    assert.match(first, /group-agent-gowa\.service/);
+    for (const line of [
+      `WorkingDirectory=${app}`,
+      `ExecStart=${process.execPath} ${app}/src/runtime/gowa.ts live`,
+      `BindReadOnlyPaths=${app}/.env.live %h/whatsapp/gowa.env %h/whatsapp/data/gowa/statics/media`,
+      `BindReadOnlyPaths=${app}/secrets/live/core ${app}/secrets/live/gate-adapter ${app}/secrets/live/adapter`,
+      `BindReadOnlyPaths=${app}/data/live/ipc/core ${app}/data/live/ipc/gate-adapter`,
+      `BindPaths=${app}/data/live/ipc/adapter ${app}/data/live/adapter/gowa`,
+      'ProtectHome=tmpfs',
+      'IPAddressDeny=any',
+    ])
+      assert(first.split('\n').includes(line), line);
+    assert.doesNotMatch(first, /t-two|@[A-Z_]+@/);
+    // The second unit binds only its own files and its own credential file.
+    const second = unit(two);
+    assert.match(second, /group-agent-gowa-t-two\.service/);
+    assert(
+      second
+        .split('\n')
+        .includes(
+          `BindReadOnlyPaths=${app}/.env.t-two /srv/router/t-two.env %h/whatsapp/data/gowa/statics/media`,
+        ),
+    );
+    assert.match(second, /gowa\.ts t-two\n/);
+    assert.doesNotMatch(second, /\/live\b|\.env\.live|whatsapp\/gowa\.env|@[A-Z_]+@/);
+    assert.match(run(['--demo', 'unit'], 1).output, /disabled in the demo/);
+
+    // A port that another instance took later stops doctor and start before Docker runs.
+    writeFileSync(
+      path('.env.t-two'),
+      readFileSync(path('.env.t-two'), 'utf8').replace('VIEWER_PORT=4670', 'VIEWER_PORT=4664'),
+    );
+    for (const command of ['doctor', 'start']) {
+      const { calls, output } = run([...two, command], 1);
+      assert.match(output, /VIEWER_PORT 4664 in \.env\.t-two is also used by the instance live/);
+      assert.equal(calls.length, 0);
+    }
+    assert.match(
+      run(['doctor'], 1).output,
+      /VIEWER_PORT 4664 in \.env\.live is also used by the instance t-two/,
+    );
   },
 );

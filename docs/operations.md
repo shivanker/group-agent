@@ -1,10 +1,10 @@
-# Operating a single group
+# Operating a group agent
 
 Use a trusted, always-on Linux machine with a persistent local filesystem that supports SQLite locks and Unix sockets. Keep the clock synchronized. The supported setup uses Node 24.14+ in the 24.x line, rootful Docker Engine and the Compose plugin. The containers run as your unprivileged host UID and GID to access private bind mounts. Rootless Docker and user namespace remapping require a different ID mapping and are unsupported. Development and verification used Node 24.20.0 and Compose 5.8 on Linux. Use a non-root account. Docker access is privileged.
 
 ## Everyday commands
 
-Run `./agent --help` from the checkout. The CLI uses Node's built-in modules and the local Docker socket at `/var/run/docker.sock`. It works without `npm ci`. Commands default to **live**. To administer the separate offline project, add `--demo`, for example `./agent --demo jobs`. Use `npm run demo` when you want to replay a synthetic conversation.
+Run `./agent --help` from the checkout. The CLI uses Node's built-in modules and the local Docker socket at `/var/run/docker.sock`. It works without `npm ci`. Commands default to the instance **live**. To administer the separate offline project, add `--demo`, for example `./agent --demo jobs`. For [another agent from the same checkout](#several-agents-from-one-checkout), add `--instance NAME`. Use `npm run demo` when you want to replay a synthetic conversation.
 
 | Command                                   | Use                                                                                                                                                   |
 | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -19,7 +19,7 @@ Run `./agent --help` from the checkout. The CLI uses Node's built-in modules and
 | `./agent start`                           | Start services and wait for health. Live includes the paired adapter. `--core-only` starts just the gate, core and viewer.                            |
 | `./agent update`                          | Build the checked-out code, take an offline backup and resume the previously running services.                                                        |
 
-The CLI fixes the project name, mode and network and uses settings from the selected file even if the shell exports conflicting values. Use a single checkout per machine. Do not run separate Compose commands against the same storage while the CLI is working. A per-mode lock serializes CLI changes.
+The CLI fixes the project name, instance, mode and network and uses settings from the selected file even if the shell exports conflicting values. Use a single checkout per machine. Do not run separate Compose commands against the same storage while the CLI is working. A per-instance lock serializes CLI changes.
 
 ## Verify the host
 
@@ -95,6 +95,41 @@ Use the [live viewer](http://127.0.0.1:4664/) on the server. From a second conse
 5. With consent, send a unique synthetic test marker in a different chat. Check there is no group reply, media request or marker in application data or logs. Use only synthetic markers in reports.
 
 The runtime checks the age of live tags and replies to the agent, and spends a reply handle at most once within ten minutes. It cannot guarantee delivery. A late tag, a reply to an answer the adapter has no record of sending, a tag edited or revoked before dispatch, an ambiguous send or missing protocol metadata can produce silence. The adapter depends on the installed Baileys version. Live server behavior and device-specific delivery require this smoke test.
+
+## Several agents from one checkout
+
+Each **instance** is a separate agent: its own settings, storage, keys, Compose project, viewer port and, for GOWA, its own adapter unit and webhook port. `live` is the default, `demo` the offline demo. Every other name is a live instance, selected with `--instance NAME` before the command, such as `./agent --instance family doctor`. A name starts with a lowercase letter and has at most 24 lowercase letters, digits and dashes.
+
+| Instance | Settings    | Storage and keys              | Compose project and containers | Adapter unit                    |
+| -------- | ----------- | ----------------------------- | ------------------------------ | ------------------------------- |
+| `live`   | `.env.live` | `data/live/`, `secrets/live/` | `group-agent-live`             | `group-agent-gowa.service`      |
+| `demo`   | `.env.demo` | `data/demo/`, `secrets/demo/` | `group-agent-demo`             | none                            |
+| `NAME`   | `.env.NAME` | `data/NAME/`, `secrets/NAME/` | `group-agent-NAME`             | `group-agent-gowa-NAME.service` |
+
+Create an instance with a free viewer port and a free GOWA webhook port:
+
+```sh
+./agent --instance family setup --viewer-port 4665 --webhook-port 3020
+```
+
+Setup copies `.env.example` with `MODE=live`, your `RUN_AS`, `GATE_NETWORK=bridge` and the two ports, generates new service and member keys, creates empty key files and makes `data/NAME/adapter/gowa` for the adapter. It refuses a name whose settings, storage or keys already exist, and a port that another instance in this checkout uses for its viewer or GOWA webhook. Later, `./agent --instance family setup` without ports adds missing files and keeps existing ones. `doctor`, `start` and the job commands also stop on a port that another instance uses, so a change to one instance's ports is checked against the rest.
+
+Then prepare it [as for live](#prepare-a-live-deployment), with its own `GROUP_ID`, keys and settings in `.env.family` and `secrets/family/`. For GOWA, set the `GOWA_*` settings as in the [GOWA guide](../packages/gowa/README.md) and `GOWA_ENV_FILE` (below), then install its adapter unit:
+
+```sh
+./agent --instance family unit > ~/.config/systemd/user/group-agent-gowa-family.service
+systemctl --user daemon-reload
+systemctl --user enable --now group-agent-gowa-family
+./agent --instance family status
+```
+
+The unit binds only that instance's settings file, its three adapter keys, its sockets and its queue, the one credential file named by `GOWA_ENV_FILE` (read-only) and GOWA's media directory. Print and install it again after changing `GOWA_ENV_FILE`, moving the checkout or changing the Node installation, then restart it. Add `http://127.0.0.1:WEBHOOK_PORT/gowa/webhook` to GOWA's or the router's webhook list.
+
+`GOWA_ENV_FILE` is the file that holds `APP_BASIC_AUTH` and `WHATSAPP_WEBHOOK_SECRET`, checked as before. Blank means `~/whatsapp/gowa.env`. It must be an absolute path of letters, digits, dots, dashes and underscores. To move an instance behind a router that speaks GOWA's REST paths and webhook format on a loopback port, set `GOWA_PORT` to the router's port and `GOWA_ENV_FILE` to the file with that instance's own pair and secret, reinstall the unit and restart it.
+
+Backups go to `private/backups/NAME-*` and restore only into the instance they came from. `update` builds a separate set of images for each instance (the build cache is shared), so run it for each instance after a code change. A Baileys instance needs a WhatsApp account of its own. What instances still share: the checkout, the host's loopback interface, Docker's default bridge for the live gates (no gate listens on a network port), and GOWA itself with its media, its account-wide webhooks and, until the router gives each its own, its credentials.
+
+**The first instance needs no migration.** `live` keeps its files, directories, containers, viewer port and commands without `--instance`. The installed `group-agent-gowa.service` keeps working after an update, because the adapter still defaults to `live` and `~/whatsapp/gowa.env`. Restart it after the update as after any code change. Reinstall it with `./agent unit > ~/.config/systemd/user/group-agent-gowa.service` only if you set `GOWA_ENV_FILE` in `.env.live` or want the generated form.
 
 ## Optional history
 
@@ -245,7 +280,7 @@ Use a maintenance window. Messages received during downtime may arrive as histor
 
 For GOWA, stop the host receiver separately before backup, restore or update. Start it again after maintenance. The GOWA session, credentials and media live outside this backup.
 
-The CLI prints a new directory under `private/backups/`. To choose a different disk, use `./agent backup /mnt/protected/group-copy` with an existing parent and a new destination. Within the checkout, use only the Git-ignored `private/` tree. A backup contains the mode's environment file, secrets, linked account, core memory, gate and audit data, including SQLite sidecars. Socket directories are excluded. Files are copied privately and verified against SHA-256 hashes. Keep an encrypted off-host copy. **Anyone who can read a backup can access account credentials and chat history.**
+The CLI prints a new directory under `private/backups/`. To choose a different disk, use `./agent backup /mnt/protected/group-copy` with an existing parent and a new destination. Within the checkout, use only the Git-ignored `private/` tree. A backup contains the instance's environment file, secrets, linked account, core memory, gate and audit data, including SQLite sidecars. Socket directories are excluded. Files are copied privately and verified against SHA-256 hashes. Keep an encrypted off-host copy. **Anyone who can read a backup can access account credentials and chat history.**
 
 ```sh
 # Check the copy and group before scheduling downtime.
@@ -255,16 +290,16 @@ The CLI prints a new directory under `private/backups/`. To choose a different d
 ./agent doctor
 ```
 
-Use a trusted backup from the same mode. Checksums detect corruption, but someone who can change the manifest can also change the files. Keep directory permissions at 0700 and files at 0600, owned by the operator. Restore also works before setup on a new machine. After transfer, check `RUN_AS`, the viewer port and `VIEWER_SERVE_ORIGIN` in the restored settings.
+Use a trusted backup from the same instance. Checksums detect corruption, but someone who can change the manifest can also change the files. Keep directory permissions at 0700 and files at 0600, owned by the operator. Restore also works before setup on a new machine. After transfer, check `RUN_AS`, the viewer port and `VIEWER_SERVE_ORIGIN` in the restored settings.
 
 The CLI stages and verifies the copy before swapping it into place. On live restores it checks the group recorded in the core, gate and adapter databases. A missing or blank group setting cannot authorize replacing an existing live deployment. It prints where it retained the previous state under `private/previous-*` and **leaves services stopped**. Keep or dispose of that directory as carefully as a backup. A stale copy can roll back consumed reply handles, duplicate protection and pending work. Never use the same linked session on two hosts. Review the age of the backup and the risk of repeated work before reconnecting. Even `start --core-only` resumes background processing and can incur charges.
 
 ## Updates and recovery
 
 - The live adapter service and Compose profile changed from `whatsapp` to `baileys`. If you run the old service, use `./agent stop` from the old checkout before upgrading. Then run `./agent update` and `./agent start` with the new code. The session stays in `data/live/adapter/whatsapp/state.sqlite`. No re-pairing is needed for the rename.
-- To upgrade an older checkout for the first time, run `./agent setup` to add the operator key and the empty files for the GitHub token and the tool-permit key and preserve existing files, then `./agent doctor` and `./agent update`. Use `--demo` throughout for the demo. Check that existing keys are intact before setup. It cannot reconstruct a lost member key. If an old running core rejects the new operator key during this first check, update the images and run doctor again.
+- To upgrade an older checkout for the first time, run `./agent setup` to add the operator key and the empty files for the GitHub token and the tool-permit key and preserve existing files, then `./agent doctor` and `./agent update`. Use `--demo` or `--instance NAME` throughout for the other instances. Check that existing keys are intact before setup. It cannot reconstruct a lost member key. If an old running core rejects the new operator key during this first check, update the images and run doctor again.
 - An update from a version without memory pages keeps every note. Notes in the former `instructions` category become entries of the persona when the core starts, each with the message that asked for it. The rest are not on a page until you [build the memory pages](#build-the-memory-pages). An older version ignores the persona and the pages and does not take deleted facts off them. To go back, restore the backup that `update` made.
 - For subsequent updates, check out the desired revision yourself. `./agent update` builds local sources before downtime. It leaves the current deployment running if the build fails. After the build it checks storage permissions and space, stops running services, makes a verified private backup, and brings back the same set, including the adapter only if previously running. A stopped deployment stays stopped. If backup or startup fails, check status and logs before taking further action. Keep space for the images and another full copy of the data.
-- If a restore fails during the swap, the CLI attempts to undo each move. A crash or failed rollback can leave `private/restore-live` or `private/restore-demo`. Keep services stopped. The marker lists the staging and previous directories. Preserve these and the current files. Restore a known complete backup in a fresh checkout. Never bypass the marker to start a partially replaced deployment.
+- If a restore fails during the swap, the CLI attempts to undo each move. A crash or failed rollback can leave `private/restore-NAME`, such as `private/restore-live`. Keep services stopped. The marker lists the staging and previous directories. Preserve these and the current files. Restore a known complete backup in a fresh checkout. Never bypass the marker to start a partially replaced deployment.
 - For a terminal disconnect, check the phone's linked devices and review [adapter recovery](../packages/baileys/README.md) before re-linking. Do not delete a running service's database, lock or socket. For retirement, withdraw any Serve route, unlink the phone and revoke provider keys.
 - Monitor disk usage and remove unneeded private backups deliberately. Message history, derived text, URL grants, notes, earlier versions of memory pages and ended preferences have no automatic expiration. Deletions exclude messages from future retrieval but preserve revisions. The Markdown copies in `notes/`, `memory/` and `preferences/` are regenerated from SQLite, and manual edits are overwritten.

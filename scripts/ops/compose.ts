@@ -2,10 +2,9 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 import { resolve, isAbsolute } from 'node:path';
-import { OperatorError, type Invocation } from './args.ts';
-import { persistent, ipc } from './layout.ts';
+import { cli, OperatorError } from './args.ts';
+import { persistent, ipc, modeOf } from './layout.ts';
 
-type Mode = Invocation['mode'];
 export const baseServices = ['gate', 'core', 'viewer'];
 export type Container = {
   id: string;
@@ -27,7 +26,11 @@ function environment(config: Record<string, string> = {}) {
     throw new OperatorError('Use the local Docker Engine on this host.');
   const schema = parseEnv(readFileSync('.env.example', 'utf8'));
   for (const key of Object.keys(env))
-    if (key.startsWith('COMPOSE_') || Object.hasOwn(schema, key) || key === 'DOCKER_CONTEXT')
+    if (
+      key.startsWith('COMPOSE_') ||
+      Object.hasOwn(schema, key) ||
+      ['DOCKER_CONTEXT', 'INSTANCE'].includes(key)
+    )
       delete env[key];
   return { ...env, ...config, PWD: process.cwd(), DOCKER_HOST: 'unix:///var/run/docker.sock' };
 }
@@ -59,7 +62,7 @@ function sameCheckout(root: string) {
   }
 }
 
-export function containers(mode: Mode): Container[] {
+export function containers(instance: string): Container[] {
   // Compose ps can omit one-off containers or require a valid .env file.
   // A restore must also work from a fresh checkout without any settings.
   const format =
@@ -69,7 +72,7 @@ export function containers(mode: Mode): Container[] {
     '--all',
     '--no-trunc',
     '--filter',
-    'label=com.docker.compose.project=group-agent-' + mode,
+    'label=com.docker.compose.project=group-agent-' + instance,
     '--format',
     format,
   ]);
@@ -115,8 +118,8 @@ export function removeFinishedTools(list: Container[]) {
 }
 
 // A manually renamed Compose project can still own the same bind mounts.
-export function storageMounted(mode: Mode) {
-  const paths = ['', ...persistent, ...ipc].map((dir) => resolve('data', mode, dir));
+export function storageMounted(instance: string) {
+  const paths = ['', ...persistent, ...ipc].map((dir) => resolve('data', instance, dir));
   return !!inspect([
     'ps',
     '--all',
@@ -126,11 +129,12 @@ export function storageMounted(mode: Mode) {
 }
 
 export function compose(
-  mode: Mode,
+  instance: string,
   config: Record<string, string>,
   args: string[],
   input?: number | string,
 ) {
+  const mode = modeOf(instance);
   const result = spawnSync(
     'docker',
     [
@@ -138,7 +142,7 @@ export function compose(
       '--file',
       'compose.yaml',
       '--project-name',
-      'group-agent-' + mode,
+      'group-agent-' + instance,
       '--env-file',
       '/dev/null',
       ...(mode === 'live' && config.WHATSAPP_TRANSPORT !== 'gowa' ? ['--profile', 'baileys'] : []),
@@ -154,6 +158,7 @@ export function compose(
       env: environment({
         ...config,
         MODE: mode,
+        INSTANCE: instance,
         GATE_NETWORK: mode === 'live' ? 'bridge' : 'none',
       }),
     },
@@ -165,9 +170,7 @@ export function compose(
     throw new OperatorError(
       result.signal === 'SIGINT'
         ? 'Interrupted.'
-        : 'Compose failed. Check the output above and run ./agent ' +
-            (mode === 'demo' ? '--demo ' : '') +
-            'doctor.',
+        : 'Compose failed. Check the output above and run ' + cli(instance) + 'doctor.',
     );
   }
   return result.stdout ?? '';

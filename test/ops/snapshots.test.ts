@@ -37,6 +37,7 @@ function fixture(t: TestContext) {
     'package.json',
     'scripts/setup.ts',
     'scripts/ops/layout.ts',
+    'scripts/ops/instances.ts',
   ]) {
     mkdirSync(dirname(file), { recursive: true });
     copyFileSync(new URL('../../' + file, import.meta.url), file);

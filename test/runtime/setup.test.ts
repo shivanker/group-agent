@@ -26,13 +26,14 @@ function fixture(t: TestContext) {
   for (const file of [
     'scripts/setup.ts',
     'scripts/ops/layout.ts',
+    'scripts/ops/instances.ts',
     '.env.example',
     'package.json',
   ]) {
     copyFileSync(new URL('../../' + file, import.meta.url), path(file));
   }
-  const run = (mode: string) =>
-    execFileSync(process.execPath, [path('scripts/setup.ts'), mode], {
+  const run = (...args: string[]) =>
+    execFileSync(process.execPath, [path('scripts/setup.ts'), ...args], {
       cwd: root,
       stdio: 'pipe',
       encoding: 'utf8',
@@ -46,7 +47,10 @@ const skip =
 
 test('demo and live setup isolate identities, state and service credentials', { skip }, (t) => {
   const { path, read, run } = fixture(t);
-  assert.throws(() => run('unsupported'), /Choose demo or live/);
+  for (const name of ['Live', 'example', '1st', 'a/b', 'x'.repeat(25)])
+    assert.throws(() => run(name), /Choose demo, live or a lowercase instance name/);
+  assert.throws(() => run('unsupported'), /with a viewer port and a webhook port/);
+  assert.throws(() => run('live', '4670', '3020'), /only to create a named instance/);
   run('demo');
   run('live');
   const credentials = new Set<string>();
@@ -121,3 +125,48 @@ test('setup refuses redirected storage and shared credential files', { skip }, (
   assert.throws(() => run('live'), /Unsafe path/);
   assert.equal(read('other/copy'), member);
 });
+
+test(
+  'a named instance gets its own settings, state, keys and ports and is never overwritten',
+  { skip },
+  (t) => {
+    const { path, read, run } = fixture(t);
+    run('live');
+    writeFileSync(
+      path('.env.live'),
+      read('.env.live').replace('WHATSAPP_TRANSPORT=baileys', 'WHATSAPP_TRANSPORT=gowa'),
+    );
+    const live = read('.env.live');
+    const liveKey = read('secrets/live/core');
+    // The live viewer, the live GOWA webhook and a port used twice are all refused.
+    for (const [viewer, webhook, message] of [
+      ['4664', '3020', /VIEWER_PORT 4664 in \.env\.t-two is also used by the instance live/],
+      ['4670', '3012', /GOWA_WEBHOOK_PORT 3012 in \.env\.t-two is also used by the instance live/],
+      ['4670', '4670', /different ports/],
+    ] as const) {
+      assert.throws(() => run('t-two', viewer, webhook), message);
+      assert.throws(() => statSync(path('data/t-two')), /ENOENT/);
+    }
+    assert.match(run('t-two', '4670', '3020'), /Created the live instance t-two/);
+    const env = parseEnv(read('.env.t-two'));
+    assert.deepEqual(
+      [env.MODE, env.GATE_NETWORK, env.VIEWER_PORT, env.GOWA_WEBHOOK_PORT, env.GOWA_ENV_FILE],
+      ['live', 'bridge', '4670', '3020', ''],
+    );
+    assert.equal(statSync(path('data/t-two/adapter/gowa')).mode & 0o777, 0o700);
+    assert.notEqual(read('secrets/t-two/core'), liveKey);
+    assert.equal(read('.env.live'), live);
+    assert.equal(read('secrets/live/core'), liveKey);
+    // A second instance may not take t-two's ports either.
+    assert.throws(() => run('t-three', '4670', '3021'), /used by the instance t-two/);
+    // Creating again refuses, even if only one of its paths is left. Repair keeps values.
+    const settings = read('.env.t-two');
+    assert.throws(() => run('t-two', '4671', '3021'), /already exists/);
+    assert.equal(read('.env.t-two'), settings);
+    run('t-two');
+    assert.equal(read('.env.t-two'), settings);
+    rmSync(path('.env.t-two'));
+    assert.throws(() => run('t-two', '4671', '3021'), /already exists/);
+    assert.throws(() => run('t-two'), /with a viewer port/);
+  },
+);

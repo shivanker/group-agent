@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { callLocal } from '../../src/shared/rpc.ts';
 import { lockFile } from '../../src/shared/lock.ts';
-import { type Invocation, OperatorError } from './args.ts';
+import { cli, type Invocation, OperatorError } from './args.ts';
 import {
   baseServices,
   checkEngine,
@@ -13,14 +13,17 @@ import {
   storageMounted,
   type Container,
 } from './compose.ts';
-import { checkPrivate, type Mode, readConfig, readiness } from './config.ts';
+import { checkPrivate, readConfig, readiness } from './config.ts';
+import { portClashes } from './instances.ts';
+import { modeOf } from './layout.ts';
+import { unitName } from './unit.ts';
 import { backup, preflightBackup } from './snapshots.ts';
 import { withServiceLocks } from './lock.ts';
 import { importChat, jobSummary } from './work.ts';
 
-const session = 'data/live/adapter/whatsapp/state.sqlite';
-const gowaNotice =
-  'GOWA is managed separately. Check it with systemctl --user status group-agent-gowa.';
+const session = (instance: string) => `data/${instance}/adapter/whatsapp/state.sqlite`;
+const gowaNotice = (instance: string) =>
+  `GOWA is managed separately. Check it with systemctl --user status ${unitName(instance)}.`;
 const localUrl = (config: Record<string, string>) => 'http://127.0.0.1:' + config.VIEWER_PORT + '/';
 
 export function viewer(config: Record<string, string>) {
@@ -29,19 +32,19 @@ export function viewer(config: Record<string, string>) {
     console.info('Configured Tailscale origin', config.VIEWER_SERVE_ORIGIN + '/');
 }
 
-export async function status(mode: Mode, list: Container[]) {
-  console.info('group-agent-' + mode, list.length ? '' : 'container stack is stopped.');
+export async function status(instance: string, list: Container[]) {
+  console.info('group-agent-' + instance, list.length ? '' : 'container stack is stopped.');
   for (const row of list)
     console.info(row.service.padEnd(12), row.status, row.oneOff ? '(one-off)' : '');
-  if (mode !== 'live') return;
+  if (modeOf(instance) !== 'live') return;
   try {
-    if (readConfig(mode).WHATSAPP_TRANSPORT !== 'gowa') return;
+    if (readConfig(instance).WHATSAPP_TRANSPORT !== 'gowa') return;
   } catch {
     return; // Container status stays available with a broken configuration.
   }
   try {
-    const token = readFileSync('secrets/live/adapter', 'utf8').trim();
-    const socketPath = 'data/live/ipc/adapter/api.sock';
+    const token = readFileSync(`secrets/${instance}/adapter`, 'utf8').trim();
+    const socketPath = `data/${instance}/ipc/adapter/api.sock`;
     const result = (await callLocal({ token, socketPath }, '/v1/health', null, {
       timeoutMs: 1500,
     })) as { mode: string; pending: number };
@@ -49,7 +52,7 @@ export async function status(mode: Mode, list: Container[]) {
       throw new Error();
     console.info('GOWA receiver running in', result.mode, 'mode. Queued events', result.pending);
   } catch {
-    console.info('GOWA receiver unavailable.', gowaNotice);
+    console.info('GOWA receiver unavailable.', gowaNotice(instance));
   }
 }
 
@@ -60,29 +63,30 @@ function healthy(list: Container[], service: string) {
   );
 }
 
-function checkGowaConflict(list: Container[]) {
+function checkGowaConflict(instance: string, list: Container[]) {
   if (list.some((row) => row.service === 'baileys' && !['exited', 'dead'].includes(row.state)))
-    throw new OperatorError('Baileys is still active. Run ./agent stop before using GOWA.');
+    throw new OperatorError(`Baileys is still active. Run ${cli(instance)}stop before using GOWA.`);
 }
 
-export function requireReady(mode: Mode, config: Record<string, string>) {
-  const issues = readiness(mode, config);
+export function requireReady(instance: string, config: Record<string, string>) {
+  const issues = [...readiness(instance, config), ...portClashes(instance, config)];
   if (issues.length) throw new OperatorError(issues.join('\n'));
 }
 
-export async function doctor(mode: Mode, config: Record<string, string>) {
-  requireReady(mode, config);
+export async function doctor(instance: string, config: Record<string, string>) {
+  const mode = modeOf(instance);
+  requireReady(instance, config);
   checkEngine();
-  compose(mode, config, ['config', '--quiet']);
+  compose(instance, config, ['config', '--quiet']);
   console.info(
     'Local settings, private storage, required key files and Docker configuration passed.',
   );
-  const list = containers(mode).filter((row) => !finishedTool(row));
-  await status(mode, list);
+  const list = containers(instance).filter((row) => !finishedTool(row));
+  await status(instance, list);
   const gowa = config.WHATSAPP_TRANSPORT === 'gowa';
   if (gowa) {
-    console.info(gowaNotice);
-    checkGowaConflict(list);
+    console.info(gowaNotice(instance));
+    checkGowaConflict(instance, list);
   }
   if (list.length) {
     if (
@@ -102,7 +106,7 @@ export async function doctor(mode: Mode, config: Record<string, string>) {
     } catch {
       throw new OperatorError('Viewer health check failed. Check the local port and mode.');
     }
-    await jobSummary(mode, config);
+    await jobSummary(instance, config);
     console.info(
       'The local viewer reports the expected mode and the core accepts the operator key.',
     );
@@ -110,9 +114,9 @@ export async function doctor(mode: Mode, config: Record<string, string>) {
   if (mode === 'live') {
     if (!gowa && !healthy(list, 'baileys'))
       console.info(
-        existsSync(session)
+        existsSync(session(instance))
           ? 'Baileys is stopped. Session state exists.'
-          : 'First pairing needs ./agent start --core-only and ./agent pair.',
+          : `First pairing needs ${cli(instance)}start --core-only and ${cli(instance)}pair.`,
       );
     console.info('Provider access and WhatsApp delivery require a live test.');
   }
@@ -120,14 +124,15 @@ export async function doctor(mode: Mode, config: Record<string, string>) {
 
 // Read a yes/no result only when the adapter and pairing container are absent.
 // A cancelled first pairing also leaves an account database behind.
-function paired(group: string) {
-  if (!existsSync(session)) return false;
+function paired(instance: string, group: string) {
+  const path = session(instance);
+  if (!existsSync(path)) return false;
   const problem =
-    checkPrivate('data/live/adapter/whatsapp', 'directory') ?? checkPrivate(session, 'file');
+    checkPrivate(`data/${instance}/adapter/whatsapp`, 'directory') ?? checkPrivate(path, 'file');
   if (problem) throw new OperatorError(problem);
   // SQLite needs write access to roll back a hot journal after a crash.
   // Restrict the query itself and never return the credential payload.
-  const db = new DatabaseSync(session);
+  const db = new DatabaseSync(path);
   try {
     db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON');
     return !!db
@@ -138,29 +143,27 @@ function paired(group: string) {
   }
 }
 
-export function offline<T>(mode: Mode, action: () => T): T {
-  if (containers(mode).length || storageMounted(mode))
+export function offline<T>(instance: string, action: () => T): T {
+  if (containers(instance).length || storageMounted(instance))
     throw new OperatorError(
-      'Stop this project first with ./agent ' +
-        (mode === 'demo' ? '--demo ' : '') +
-        'stop and close any one-off tools.',
+      `Stop this project first with ${cli(instance)}stop and close any one-off tools.`,
     );
-  return withServiceLocks(mode, action);
+  return withServiceLocks(instance, action);
 }
 
-export function snapshot(mode: Mode, path?: string) {
+export function snapshot(instance: string, path?: string) {
   console.info(
     'Verified private backup',
-    offline(mode, () => backup(mode, path)),
+    offline(instance, () => backup(instance, path)),
   );
   console.info('Includes credentials. Protect it and keep a separate off-host copy.');
 }
 
 export function services(input: Invocation, config: Record<string, string>) {
-  const { command, argument, values, mode } = input;
-  const all = containers(mode);
+  const { command, argument, values, instance, mode } = input;
+  const all = containers(instance);
   const list = all.filter((row) => !finishedTool(row));
-  const run = (...args: string[]) => compose(mode, config, args);
+  const run = (...args: string[]) => compose(instance, config, args);
   if (command === 'logs') {
     run(
       'logs',
@@ -178,38 +181,39 @@ export function services(input: Invocation, config: Record<string, string>) {
   const down = () => {
     if (list.length) run('down');
     removeFinishedTools(all);
-    if (containers(mode).length)
+    if (containers(instance).length)
       throw new OperatorError(
         'Containers remain after shutdown. Check status and close any running tools.',
       );
   };
   if (command === 'stop') {
     down();
-    console.info('Stopped group-agent-' + mode + ' containers. Private state was preserved.');
+    console.info('Stopped group-agent-' + instance + ' containers. Private state was preserved.');
     return;
   }
 
   const gowa = config.WHATSAPP_TRANSPORT === 'gowa';
   if (gowa) {
     if (command === 'pair')
-      throw new OperatorError('./agent pair is only for Baileys. ' + gowaNotice);
-    checkGowaConflict(list);
+      throw new OperatorError('./agent pair is only for Baileys. ' + gowaNotice(instance));
+    checkGowaConflict(instance, list);
   }
-  requireReady(mode, config);
+  requireReady(instance, config);
   const active = list
     .filter((row) => ['running', 'restarting'].includes(row.state))
     .map((row) => row.service);
   if (command === 'pair' || command === 'import') {
     if (!healthy(list, 'gate') || !healthy(list, 'core'))
       throw new OperatorError(
-        'Start the gate and core first with ./agent ' +
-          (mode === 'demo' ? '--demo start' : 'start --core-only') +
+        'Start the gate and core first with ' +
+          cli(instance) +
+          (mode === 'demo' ? 'start' : 'start --core-only') +
           '.',
       );
     if (command === 'import') return importChat(input, config);
     if (list.some((row) => row.service === 'baileys'))
       throw new OperatorError(
-        'Stop the adapter before pairing. Use ./agent stop and ./agent start --core-only.',
+        `Stop the adapter before pairing. Use ${cli(instance)}stop and ${cli(instance)}start --core-only.`,
       );
     if (!process.stdin.isTTY || !process.stdout.isTTY || !process.stderr.isTTY)
       throw new OperatorError(
@@ -229,12 +233,12 @@ export function services(input: Invocation, config: Record<string, string>) {
       throw new OperatorError(
         'Baileys is already running. Stop the project before starting only the core services.',
       );
-    if (withAdapter && !active.includes('baileys') && !paired(config.GROUP_ID!))
+    if (withAdapter && !active.includes('baileys') && !paired(instance, config.GROUP_ID!))
       throw new OperatorError(
-        'No saved pairing for this group. Run ./agent start --core-only and ./agent pair first.',
+        `No saved pairing for this group. Run ${cli(instance)}start --core-only and ${cli(instance)}pair first.`,
       );
     up(...baseServices, ...(withAdapter ? ['baileys'] : []));
-    if (gowa) console.info(gowaNotice);
+    if (gowa) console.info(gowaNotice(instance));
     viewer(config);
     return;
   }
@@ -253,21 +257,21 @@ export function services(input: Invocation, config: Record<string, string>) {
   // Build before downtime. Preserve a core-only installation or a stopped one.
   const tools = mode === 'demo' ? ['replay'] : gowa ? [] : ['baileys', 'pair'];
   run('build', ...baseServices, 'import', ...tools);
-  preflightBackup(mode);
+  preflightBackup(instance);
   if (gowa) {
     // The core and gate still own their locks. Probe just the host adapter
     // before downtime, then snapshot takes all service locks as usual.
     try {
-      lockFile('data/live/ipc/adapter/api.sock.lock', 'socket').close();
+      lockFile(`data/${instance}/ipc/adapter/api.sock.lock`, 'socket').close();
     } catch {
       throw new OperatorError(
-        'Cannot lock adapter storage. Stop group-agent-gowa with systemctl --user and check socket directory permissions before updating.',
+        `Cannot lock adapter storage. Stop ${unitName(instance)} with systemctl --user and check socket directory permissions before updating.`,
       );
     }
   }
   if (all.length) down();
   try {
-    snapshot(mode);
+    snapshot(instance);
   } catch (error) {
     if (active.length)
       console.error(

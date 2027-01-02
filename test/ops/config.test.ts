@@ -228,7 +228,10 @@ test('readiness reports invalid settings and unsafe storage without values', { s
   rmSync('secrets', { recursive: true });
   assert.deepEqual(
     check().filter((issue) => issue.includes('secrets')),
-    ['Missing secrets. Run setup for this mode.', 'Missing secrets/demo. Run setup for this mode.'],
+    [
+      'Missing secrets. Run setup for this instance.',
+      'Missing secrets/demo. Run setup for this instance.',
+    ],
   );
 });
 

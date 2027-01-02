@@ -23,8 +23,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { parseEnv } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { OperatorError } from './args.ts';
-import type { Mode } from './config.ts';
-import { ipc, persistent, providers, serviceSecrets } from './layout.ts';
+import { ipc, modeOf, persistent, providers, serviceSecrets, validInstance } from './layout.ts';
 import { privateDirectory } from './lock.ts';
 
 const maxManifest = 4 * 1024 * 1024;
@@ -45,7 +44,11 @@ function requirePrivate(path: string, directory: boolean) {
 
 // Walk fixed roots, never paths supplied by the manifest. Keep empty
 // directories, SQLite sidecars and nested adapter state. Skip all IPC.
-function walk(root: string, mode: Mode, entry: (name: string, dir: boolean, size: number) => void) {
+function walk(
+  root: string,
+  instance: string,
+  entry: (name: string, dir: boolean, size: number) => void,
+) {
   function visit(name: string, dir: boolean, children?: string[]) {
     const source = join(root, name);
     const stat = requirePrivate(source, dir);
@@ -56,28 +59,29 @@ function walk(root: string, mode: Mode, entry: (name: string, dir: boolean, size
         visit(path, lstatSync(join(root, path)).isDirectory());
       }
   }
-  visit('.env.' + mode, false);
+  visit('.env.' + instance, false);
   for (const name of ['data', 'secrets']) {
     requirePrivate(join(root, name), true);
-    requirePrivate(join(root, name, mode), true);
+    requirePrivate(join(root, name, instance), true);
   }
-  for (const dir of persistent) requirePrivate(join(root, 'data', mode, dir), true);
-  visit('data/' + mode, true, persistent);
+  for (const dir of persistent) requirePrivate(join(root, 'data', instance, dir), true);
+  visit('data/' + instance, true, persistent);
   for (const key of [...serviceSecrets, ...providers])
-    requirePrivate(join(root, 'secrets', mode, key), false);
-  visit('secrets/' + mode, true);
-  const env = parseEnv(readFileSync(join(root, '.env.' + mode), 'utf8'));
-  if (env.MODE !== mode) throw new OperatorError('The settings belong to a different mode.');
+    requirePrivate(join(root, 'secrets', instance, key), false);
+  visit('secrets/' + instance, true);
+  const env = parseEnv(readFileSync(join(root, '.env.' + instance), 'utf8'));
+  if (env.MODE !== modeOf(instance))
+    throw new OperatorError('The settings belong to a different mode.');
 }
 
 // A running SQLite database can change under us. Only check metadata here.
 // The real copy and verification happen after shutdown under the service locks.
-export function preflightBackup(mode: Mode) {
+export function preflightBackup(instance: string) {
   privateDirectory('private/backups');
   accessSync('private/backups', constants.W_OK);
   const { bsize, bavail } = statfsSync('private/backups');
   let blocks = 0;
-  walk('.', mode, (_name, _dir, size) => {
+  walk('.', instance, (_name, _dir, size) => {
     blocks += Math.max(1, Math.ceil(size / bsize));
   });
   if (blocks >= bavail)
@@ -86,12 +90,12 @@ export function preflightBackup(mode: Mode) {
     );
 }
 
-function inventory(root: string, mode: Mode, target?: string) {
+function inventory(root: string, instance: string, target?: string) {
   const entries: [string, string][] = [];
   const chunk = Buffer.allocUnsafe(1024 * 1024);
   if (target)
     for (const name of ['data', 'secrets']) mkdirSync(join(target, name), { mode: 0o700 });
-  walk(root, mode, (name, dir) => {
+  walk(root, instance, (name, dir) => {
     if (dir) {
       if (target) mkdirSync(join(target, name), { mode: 0o700 });
       entries.push([name, 'directory']);
@@ -116,8 +120,8 @@ function inventory(root: string, mode: Mode, target?: string) {
   return entries;
 }
 
-function hasState(root: string) {
-  const live = join(root, 'data/live');
+function hasState(root: string, instance: string) {
+  const live = join(root, 'data', instance);
   if (!lstatSync(live, { throwIfNoEntry: false })) return false;
   requirePrivate(join(root, 'data'), true);
   requirePrivate(live, true);
@@ -133,8 +137,8 @@ function hasState(root: string) {
 
 // Compare the configured group with each independent binding. The current
 // installation is read-only. A staged copy may need SQLite journal recovery.
-function checkGroup(root: string, group: string | undefined, readOnly: boolean) {
-  if (!hasState(root)) return;
+function checkGroup(root: string, instance: string, group: string | undefined, readOnly: boolean) {
+  if (!hasState(root, instance)) return;
   const mismatch = new OperatorError(
     'Cannot verify the stored group. Check GROUP_ID and the private databases, or use a fresh checkout.',
   );
@@ -150,7 +154,7 @@ function checkGroup(root: string, group: string | undefined, readOnly: boolean) 
     ['adapter/gowa/state.sqlite', 'SELECT group_id AS value FROM account', group],
   ] as const;
   for (const [name, query, expected] of bindings) {
-    const path = join(root, 'data/live', name);
+    const path = join(root, 'data', instance, name);
     if (!lstatSync(path, { throwIfNoEntry: false })) continue;
     requirePrivate(dirname(path), true);
     requirePrivate(path, false);
@@ -168,12 +172,12 @@ function checkGroup(root: string, group: string | undefined, readOnly: boolean) 
   }
 }
 
-function verify(path: string, mode: Mode, target?: string) {
+function verify(path: string, instance: string, target?: string) {
   requirePrivate(path, true);
   const file = join(path, 'manifest.json');
   if (requirePrivate(file, false).size > maxManifest) throw new OperatorError('Invalid manifest.');
   const invalid = new OperatorError(
-    'Backup verification failed. Check the mode, manifest and original files.',
+    'Backup verification failed. Check the instance, manifest and original files.',
   );
   let manifest;
   try {
@@ -183,30 +187,32 @@ function verify(path: string, mode: Mode, target?: string) {
   }
   if (
     manifest?.version !== 1 ||
-    manifest.mode !== mode ||
+    manifest.mode !== instance ||
     typeof manifest.created !== 'string' ||
     !Number.isFinite(Date.parse(manifest.created))
   )
     throw invalid;
-  if (JSON.stringify(manifest.entries) !== JSON.stringify(inventory(path, mode, target)))
+  if (JSON.stringify(manifest.entries) !== JSON.stringify(inventory(path, instance, target)))
     throw invalid;
-  if (target && JSON.stringify(manifest.entries) !== JSON.stringify(inventory(target, mode)))
+  if (target && JSON.stringify(manifest.entries) !== JSON.stringify(inventory(target, instance)))
     throw invalid;
   return new Date(manifest.created).toISOString();
 }
 
-function newPath(mode: Mode, requested?: string) {
+function newPath(instance: string, requested?: string) {
   if (!requested) {
     privateDirectory('private/backups');
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    return resolve('private/backups', mode + '-' + stamp + '-' + randomUUID().slice(0, 8));
+    return resolve('private/backups', instance + '-' + stamp + '-' + randomUUID().slice(0, 8));
   }
   const path = join(realpathSync(dirname(requested)), basename(requested));
   if (path.startsWith(process.cwd() + sep) && !path.startsWith(resolve('private') + sep))
     throw new OperatorError('Keep backups outside this checkout or under private/.');
+  const name = basename(path);
   if (
     dirname(path) === resolve('private') &&
-    /^(?:restore-(?:live|demo)|(?:live|demo)\.lock)$/.test(basename(path))
+    ((name.startsWith('restore-') && validInstance(name.slice(8))) ||
+      (name.endsWith('.lock') && validInstance(name.slice(0, -5))))
   )
     throw new OperatorError(
       'Choose a different backup destination. This path is reserved for the operator CLI.',
@@ -214,23 +220,25 @@ function newPath(mode: Mode, requested?: string) {
   return path;
 }
 
-export function backup(mode: Mode, requested?: string) {
-  const path = newPath(mode, requested);
+export function backup(instance: string, requested?: string) {
+  const path = newPath(instance, requested);
   if (lstatSync(path, { throwIfNoEntry: false }))
     throw new OperatorError('Use a new backup directory. The destination already exists.');
   mkdirSync(path, { mode: 0o700 });
   try {
-    let entries = inventory('.', mode, path);
-    if (mode === 'live') {
+    let entries = inventory('.', instance, path);
+    if (modeOf(instance) === 'live') {
       // If the cold copy includes sidecars, verify it before allowing SQLite
       // to recover its journal, then record the recovered files.
       const sidecars = entries.some(([name]) => /-(?:journal|wal|shm)$/.test(name));
-      if (sidecars && JSON.stringify(entries) !== JSON.stringify(inventory(path, mode)))
+      if (sidecars && JSON.stringify(entries) !== JSON.stringify(inventory(path, instance)))
         throw new OperatorError('Copy verification failed.');
-      checkGroup(path, parseEnv(readFileSync(join(path, '.env.live'), 'utf8')).GROUP_ID, false);
-      if (sidecars) entries = inventory(path, mode);
+      const env = parseEnv(readFileSync(join(path, '.env.' + instance), 'utf8'));
+      checkGroup(path, instance, env.GROUP_ID, false);
+      if (sidecars) entries = inventory(path, instance);
     }
-    const manifest = { version: 1, mode, created: new Date().toISOString(), entries };
+    // `mode` names the instance. It was live or demo before named instances.
+    const manifest = { version: 1, mode: instance, created: new Date().toISOString(), entries };
     const json = JSON.stringify(manifest, null, 2) + '\n';
     if (Buffer.byteLength(json) > maxManifest)
       throw new OperatorError('Too many files for a restorable backup. Check storage contents.');
@@ -239,7 +247,7 @@ export function backup(mode: Mode, requested?: string) {
       flag: 'wx',
       flush: true,
     });
-    verify(path, mode);
+    verify(path, instance);
     return path;
   } catch (error) {
     rmSync(path, { recursive: true, force: true });
@@ -247,9 +255,10 @@ export function backup(mode: Mode, requested?: string) {
   }
 }
 
-export function restore(mode: Mode, path: string, commit: boolean) {
+export function restore(instance: string, path: string, commit: boolean) {
+  const mode = modeOf(instance);
   const stage = commit ? mkdtempSync('private/staging-') : undefined;
-  const marker = 'private/restore-' + mode;
+  const marker = 'private/restore-' + instance;
   const moves: [string, string][] = [];
   const move = (from: string, to: string) => {
     renameSync(from, to);
@@ -257,9 +266,9 @@ export function restore(mode: Mode, path: string, commit: boolean) {
   };
   let previous: string | undefined;
   try {
-    const created = verify(path, mode, stage);
+    const created = verify(path, instance, stage);
 
-    const file = '.env.' + mode;
+    const file = '.env.' + instance;
     const current = lstatSync(file, { throwIfNoEntry: false });
     if (current) requirePrivate(file, false);
     const before = current ? parseEnv(readFileSync(file, 'utf8')) : undefined;
@@ -268,7 +277,7 @@ export function restore(mode: Mode, path: string, commit: boolean) {
       (before && before.MODE !== mode) ||
       (mode === 'live' &&
         ((before?.GROUP_ID && before.GROUP_ID !== after.GROUP_ID) ||
-          (!before?.GROUP_ID && hasState('.'))))
+          (!before?.GROUP_ID && hasState('.', instance))))
     )
       throw new OperatorError(
         'The backup belongs to another group or the current group is unknown. Check the configuration or use a separate checkout.',
@@ -276,15 +285,15 @@ export function restore(mode: Mode, path: string, commit: boolean) {
 
     if (!stage) return { created };
     if (mode === 'live') {
-      checkGroup('.', before?.GROUP_ID, true);
-      checkGroup(stage, after.GROUP_ID, false);
+      checkGroup('.', instance, before?.GROUP_ID, true);
+      checkGroup(stage, instance, after.GROUP_ID, false);
     }
-    for (const dir of ipc) mkdirSync(join(stage, 'data', mode, dir), { mode: 0o700 });
+    for (const dir of ipc) mkdirSync(join(stage, 'data', instance, dir), { mode: 0o700 });
     for (const dir of ['data', 'secrets']) privateDirectory(dir);
-    const paths = ['data/' + mode, 'secrets/' + mode, file];
+    const paths = ['data/' + instance, 'secrets/' + instance, file];
     const old = paths.filter((name) => lstatSync(name, { throwIfNoEntry: false }));
     if (old.length) {
-      previous = mkdtempSync('private/previous-' + mode + '-');
+      previous = mkdtempSync('private/previous-' + instance + '-');
       for (const dir of ['data', 'secrets']) mkdirSync(join(previous, dir), { mode: 0o700 });
       for (const name of old) requirePrivate(name, name !== file);
     }

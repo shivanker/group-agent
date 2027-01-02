@@ -4,7 +4,7 @@ The host receiver accepts signed webhooks for **one account and one group** from
 
 ## Start with local intake
 
-Obtain agreement for local storage, including any shared history. Use a group without disappearing messages. The [unit template](../../deploy/group-agent-gowa.service) assumes Linux with systemd user namespaces, Node 24.14+ and checkouts at `~/group-agent` and `~/whatsapp`. Adjust its paths and the [host entry point](../../src/runtime/gowa.ts) together if your layout differs.
+Obtain agreement for local storage, including any shared history. Use a group without disappearing messages. `./agent unit` renders the [unit template](../../deploy/group-agent-gowa.service) for the checkout it runs from and the Node that runs it. It assumes Linux with systemd user namespaces, Node 24.14+ and GOWA's media under `~/whatsapp/data/gowa/statics/media`. Adjust the template and the [host entry point](../../src/runtime/gowa.ts) together if your layout differs. These steps set up the first instance, `live`. For another agent on the same account, see [several agents](../../docs/operations.md#several-agents-from-one-checkout).
 
 ```sh
 cd ~/group-agent
@@ -27,11 +27,11 @@ GOWA_WEBHOOK_PORT=3012
 READ_PAGES=false
 ```
 
-Bind GOWA REST to loopback. The receiver reads one `APP_BASIC_AUTH=user:password` pair and a random `WHATSAPP_WEBHOOK_SECRET` of at least 24 characters from `~/whatsapp/gowa.env` (mode 0600). Keep unrelated secrets out of that file. The GOWA media directory at `~/whatsapp/data/gowa/statics/media` must exist. Start the receiver before adding the webhook.
+Bind GOWA REST to loopback. The receiver reads one `APP_BASIC_AUTH=user:password` pair and a random `WHATSAPP_WEBHOOK_SECRET` of at least 24 characters from the file that `GOWA_ENV_FILE` names, by default `~/whatsapp/gowa.env` (mode 0600). The unit binds only that file. Keep unrelated secrets out of that file. The GOWA media directory at `~/whatsapp/data/gowa/statics/media` must exist. Start the receiver before adding the webhook.
 
 ```sh
 install -d ~/.config/systemd/user
-sed "s|@NODE@|$(command -v node)|g" deploy/group-agent-gowa.service > ~/.config/systemd/user/group-agent-gowa.service
+./agent unit > ~/.config/systemd/user/group-agent-gowa.service
 systemctl --user daemon-reload
 systemctl --user enable --now group-agent-gowa
 loginctl enable-linger "$USER"
@@ -52,7 +52,7 @@ Set `GOWA_MODE=live` and run `systemctl --user restart group-agent-gowa`. Confir
 
 ## Operations and limits
 
-- `./agent stop` stops the containers. The receiver keeps queuing. Stop it separately with `systemctl --user stop group-agent-gowa` **before backup, restore or update**. Follow the [offline procedure](../../docs/operations.md), refresh host dependencies after code changes, reinstall the unit if its template or Node path changed, then start the receiver again. Restart it after changes to credentials or settings. Group Agent backups include the queue. Back up the separate GOWA session, credentials and media independently.
+- `./agent stop` stops the containers. The receiver keeps queuing. Stop it separately with `systemctl --user stop group-agent-gowa` **before backup, restore or update**. Follow the [offline procedure](../../docs/operations.md), refresh host dependencies after code changes, reinstall the unit with `./agent unit` if its template, `GOWA_ENV_FILE` or the Node path changed, then start the receiver again. Restart it after changes to credentials or settings. Group Agent backups include the queue. Back up the separate GOWA session, credentials and media independently.
 - GOWA sends to the configured URLs sequentially and retries briefly. A slow first receiver can delay the second. An outage beyond the retry window can lose messages, including deletions. The local queue covers core downtime only after receipt. WhatsApp's Send history and GOWA phone sync do not guarantee individual webhooks. There is no automatic backfill.
 - The receiver checks the HMAC over raw bytes and discards unrelated events without logging their contents. It can see account-wide webhooks, the shared media directory and GOWA REST credentials. The unit restricts filesystem access. Network filtering in user units depends on the host. GOWA traffic bypasses the Group Agent network gate and its audit. Keep both HTTP ports local.
 - Auto-download in GOWA affects the whole account. The adapter reads a single validated file up to `MAX_MEDIA_MB` (32 MiB by default) and verifies its SHA-256. A deletion invalidates handles but leaves GOWA files and historical revisions on disk. Plan retention separately.

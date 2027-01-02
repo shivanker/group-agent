@@ -1,4 +1,5 @@
-name: group-agent-${MODE:-demo}
+# INSTANCE names the project and its private files. MODE is live or demo.
+name: group-agent-${INSTANCE:-${MODE:-demo}}
 
 x-service: &service
   init: true
@@ -54,10 +55,10 @@ services:
       DAILY_BUDGET_USD: '${DAILY_BUDGET_USD:-20}'
     secrets: [gate-core, gate-adapter, import, openai, anthropic, github, tool-permit]
     volumes:
-      - ./data/${MODE:-demo}/gate:/state
-      - ./data/${MODE:-demo}/audit:/audit
-      - ./data/${MODE:-demo}/ipc/gate-core:/ipc/gate-core
-      - ./data/${MODE:-demo}/ipc/gate-adapter:/ipc/gate-adapter
+      - ./data/${INSTANCE:-${MODE:-demo}}/gate:/state
+      - ./data/${INSTANCE:-${MODE:-demo}}/audit:/audit
+      - ./data/${INSTANCE:-${MODE:-demo}}/ipc/gate-core:/ipc/gate-core
+      - ./data/${INSTANCE:-${MODE:-demo}}/ipc/gate-adapter:/ipc/gate-adapter
     healthcheck:
       <<: *health
       test: ['CMD', 'node', 'src/runtime/health.ts', 'gate-core']
@@ -76,10 +77,10 @@ services:
       MAX_MEDIA_MB: '${MAX_MEDIA_MB:-32}'
     secrets: [gate-core, core, adapter, import, members, operator]
     volumes:
-      - ./data/${MODE:-demo}/core:/state
-      - ./data/${MODE:-demo}/ipc/core:/ipc/core
-      - ./data/${MODE:-demo}/ipc/adapter:/ipc/adapter:ro
-      - ./data/${MODE:-demo}/ipc/gate-core:/ipc/gate-core:ro
+      - ./data/${INSTANCE:-${MODE:-demo}}/core:/state
+      - ./data/${INSTANCE:-${MODE:-demo}}/ipc/core:/ipc/core
+      - ./data/${INSTANCE:-${MODE:-demo}}/ipc/adapter:/ipc/adapter:ro
+      - ./data/${INSTANCE:-${MODE:-demo}}/ipc/gate-core:/ipc/gate-core:ro
     depends_on:
       gate: { condition: service_healthy }
     healthcheck:
@@ -97,7 +98,7 @@ services:
       MODE: ${MODE:-demo}
       VIEWER_PORT: '${VIEWER_PORT:-4663}'
       VIEWER_SERVE_ORIGIN: '${VIEWER_SERVE_ORIGIN:-}'
-    volumes: ['./data/${MODE:-demo}/audit:/audit:ro']
+    volumes: ['./data/${INSTANCE:-${MODE:-demo}}/audit:/audit:ro']
     depends_on:
       gate: { condition: service_healthy }
     healthcheck:
@@ -123,10 +124,10 @@ services:
       TOOL_PERMIT_URL: ${TOOL_PERMIT_URL:-}
     secrets: [gate-adapter, core, adapter]
     volumes:
-      - ./data/${MODE:-demo}/adapter:/state
-      - ./data/${MODE:-demo}/ipc/core:/ipc/core:ro
-      - ./data/${MODE:-demo}/ipc/adapter:/ipc/adapter
-      - ./data/${MODE:-demo}/ipc/gate-adapter:/ipc/gate-adapter:ro
+      - ./data/${INSTANCE:-${MODE:-demo}}/adapter:/state
+      - ./data/${INSTANCE:-${MODE:-demo}}/ipc/core:/ipc/core:ro
+      - ./data/${INSTANCE:-${MODE:-demo}}/ipc/adapter:/ipc/adapter
+      - ./data/${INSTANCE:-${MODE:-demo}}/ipc/gate-adapter:/ipc/gate-adapter:ro
     depends_on:
       core: { condition: service_healthy }
     healthcheck:
@@ -151,9 +152,9 @@ services:
     environment: *identity
     secrets: [gate-adapter, core, adapter]
     volumes:
-      - ./data/${MODE:-demo}/ipc/core:/ipc/core:ro
-      - ./data/${MODE:-demo}/ipc/adapter:/ipc/adapter
-      - ./data/${MODE:-demo}/ipc/gate-adapter:/ipc/gate-adapter:ro
+      - ./data/${INSTANCE:-${MODE:-demo}}/ipc/core:/ipc/core:ro
+      - ./data/${INSTANCE:-${MODE:-demo}}/ipc/adapter:/ipc/adapter
+      - ./data/${INSTANCE:-${MODE:-demo}}/ipc/gate-adapter:/ipc/gate-adapter:ro
     depends_on:
       core: { condition: service_healthy }
 
@@ -167,8 +168,8 @@ services:
     environment: *identity
     secrets: [import]
     volumes:
-      - ./data/${MODE:-demo}/ipc/core:/ipc/core:ro
-      - ./data/${MODE:-demo}/ipc/gate-adapter:/ipc/gate-adapter:ro
+      - ./data/${INSTANCE:-${MODE:-demo}}/ipc/core:/ipc/core:ro
+      - ./data/${INSTANCE:-${MODE:-demo}}/ipc/gate-adapter:/ipc/gate-adapter:ro
     depends_on:
       core: { condition: service_healthy }
 
@@ -178,14 +179,14 @@ networks:
       com.docker.network.bridge.enable_icc: 'false'
 
 secrets:
-  gate-core: { file: './secrets/${MODE:-demo}/gate-core' }
-  gate-adapter: { file: './secrets/${MODE:-demo}/gate-adapter' }
-  core: { file: './secrets/${MODE:-demo}/core' }
-  adapter: { file: './secrets/${MODE:-demo}/adapter' }
-  import: { file: './secrets/${MODE:-demo}/import' }
-  members: { file: './secrets/${MODE:-demo}/members' }
-  operator: { file: './secrets/${MODE:-demo}/operator' }
-  openai: { file: './secrets/${MODE:-demo}/openai' }
-  anthropic: { file: './secrets/${MODE:-demo}/anthropic' }
-  github: { file: './secrets/${MODE:-demo}/github' }
-  tool-permit: { file: './secrets/${MODE:-demo}/tool-permit' }
+  gate-core: { file: './secrets/${INSTANCE:-${MODE:-demo}}/gate-core' }
+  gate-adapter: { file: './secrets/${INSTANCE:-${MODE:-demo}}/gate-adapter' }
+  core: { file: './secrets/${INSTANCE:-${MODE:-demo}}/core' }
+  adapter: { file: './secrets/${INSTANCE:-${MODE:-demo}}/adapter' }
+  import: { file: './secrets/${INSTANCE:-${MODE:-demo}}/import' }
+  members: { file: './secrets/${INSTANCE:-${MODE:-demo}}/members' }
+  operator: { file: './secrets/${INSTANCE:-${MODE:-demo}}/operator' }
+  openai: { file: './secrets/${INSTANCE:-${MODE:-demo}}/openai' }
+  anthropic: { file: './secrets/${INSTANCE:-${MODE:-demo}}/anthropic' }
+  github: { file: './secrets/${INSTANCE:-${MODE:-demo}}/github' }
+  tool-permit: { file: './secrets/${INSTANCE:-${MODE:-demo}}/tool-permit' }

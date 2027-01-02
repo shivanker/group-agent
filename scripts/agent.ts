@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { help, parseCommand, OperatorError, type Invocation } from './ops/args.ts';
+import { cli, help, parseCommand, OperatorError, type Invocation } from './ops/args.ts';
 import { containers } from './ops/compose.ts';
 import { readConfig } from './ops/config.ts';
 import { acquire, checkRestore } from './ops/lock.ts';
@@ -16,31 +16,45 @@ import {
   viewer,
 } from './ops/services.ts';
 import { restore } from './ops/snapshots.ts';
+import { renderUnit, unitName } from './ops/unit.ts';
 import { queue } from './ops/work.ts';
 
 async function run(input: Invocation) {
-  const { mode, command, argument, values } = input;
+  const { instance, mode, command, argument, values } = input;
   switch (command) {
     case 'setup': {
-      const result = spawnSync(process.execPath, ['scripts/setup.ts', mode], { stdio: 'inherit' });
-      if (result.status !== 0)
-        throw new OperatorError('Setup failed. Check private storage permissions.');
+      const ports = values['viewer-port'] ? [values['viewer-port'], values['webhook-port']!] : [];
+      const result = spawnSync(process.execPath, ['scripts/setup.ts', instance, ...ports], {
+        stdio: ['inherit', 'inherit', 'pipe'],
+        encoding: 'utf8',
+      });
+      if (result.status !== 0) {
+        // Setup's own messages name paths, instances and ports, never values.
+        const reason = /^Error: (.+)$/m.exec(result.stderr ?? '')?.[1];
+        throw new OperatorError(reason ?? 'Setup failed. Check private storage permissions.');
+      }
       if (mode === 'live')
-        console.info('Configure .env.live and secrets/live, then run ./agent doctor.');
+        console.info(
+          `Configure .env.${instance} and secrets/${instance}, then run ${cli(instance)}doctor.`,
+        );
+      if (ports.length)
+        console.info(
+          `For GOWA, set WHATSAPP_TRANSPORT=gowa and GOWA_ENV_FILE, then install the adapter with ${cli(instance)}unit. See docs/operations.md.`,
+        );
       return;
     }
     case 'status':
-      return status(mode, containers(mode));
+      return status(instance, containers(instance));
     case 'stop':
     case 'logs':
       return services(input, {}); // remain available even after a configuration error
     case 'backup':
-      return snapshot(mode, argument);
+      return snapshot(instance, argument);
     case 'restore': {
       const result = values.commit
-        ? offline(mode, () => restore(mode, argument!, true))
-        : restore(mode, argument!, false);
-      console.info('Verified', mode, 'backup from', result.created);
+        ? offline(instance, () => restore(instance, argument!, true))
+        : restore(instance, argument!, false);
+      console.info('Verified', instance, 'backup from', result.created);
       if (result.previous) console.info('Previous private state retained in', result.previous);
       if (mode === 'live')
         console.info(
@@ -55,17 +69,21 @@ async function run(input: Invocation) {
     }
   }
 
-  checkRestore(mode);
-  const config = readConfig(mode);
+  checkRestore(instance);
+  const config = readConfig(instance);
   switch (command) {
     case 'doctor':
-      return doctor(mode, config);
+      return doctor(instance, config);
     case 'viewer':
       return viewer(config);
+    case 'unit':
+      process.stdout.write(renderUnit(instance, config));
+      console.error(`Install as ~/.config/systemd/user/${unitName(instance)}.service`);
+      return;
     case 'jobs':
     case 'retry-failed':
     case 'build-memory':
-      requireReady(mode, config);
+      requireReady(instance, config);
       return queue(input, config);
     default:
       return services(input, config);
@@ -88,9 +106,9 @@ async function main() {
   process.chdir(fileURLToPath(new URL('..', import.meta.url)));
   process.umask(0o077);
   const readOnly =
-    ['viewer', 'status', 'logs', 'doctor', 'jobs'].includes(input.command) ||
+    ['viewer', 'status', 'logs', 'doctor', 'jobs', 'unit'].includes(input.command) ||
     (['restore', 'retry-failed', 'build-memory'].includes(input.command) && !input.values.commit);
-  const lock = readOnly ? undefined : acquire(input.mode, input.command);
+  const lock = readOnly ? undefined : acquire(input.instance, input.command);
   try {
     await run(input);
   } finally {

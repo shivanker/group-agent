@@ -19,7 +19,7 @@ const args=process.argv.slice(2),env=process.env;
 switch(args[0]) {
   case 'info': console.log('["name=rootless"]');break;
   case 'ps': console.log(JSON.stringify([env.ROOT||process.cwd(),'pair','running','Up','True','1'.repeat(64),'healthy']));break;
-  case 'compose': if(env.PWD!==process.cwd())process.exit(4); console.log(JSON.stringify({args,...Object.fromEntries(['MODE','GATE_NETWORK','GROUP_ID','COMPOSE_FILE','COMPOSE_PROFILES','DOCKER_HOST'].map(k=>[k,env[k]]))}));break;
+  case 'compose': if(env.PWD!==process.cwd())process.exit(4); console.log(JSON.stringify({args,...Object.fromEntries(['MODE','INSTANCE','GATE_NETWORK','GROUP_ID','COMPOSE_FILE','COMPOSE_PROFILES','DOCKER_HOST'].map(k=>[k,env[k]]))}));break;
   default:process.exit(2);
 }
 `,
@@ -32,16 +32,22 @@ switch(args[0]) {
     MODE: 'live',
     GATE_NETWORK: 'bridge',
     GROUP_ID: 'private',
+    INSTANCE: 'live',
   };
-  for (const mode of ['demo', 'live'] as const) {
-    const out = JSON.parse(compose(mode, {}, ['config', '--quiet'], ''));
+  // A named instance is a live project of its own. Its name never reaches another project.
+  for (const [instance, mode] of [
+    ['demo', 'demo'],
+    ['live', 'live'],
+    ['t-two', 'live'],
+  ] as const) {
+    const out = JSON.parse(compose(instance, {}, ['config', '--quiet'], ''));
     assert.deepEqual(out, {
       args: [
         'compose',
         '--file',
         'compose.yaml',
         '--project-name',
-        'group-agent-' + mode,
+        'group-agent-' + instance,
         '--env-file',
         '/dev/null',
         ...(mode === 'demo' ? [] : ['--profile', 'baileys']),
@@ -49,6 +55,7 @@ switch(args[0]) {
         '--quiet',
       ],
       MODE: mode,
+      INSTANCE: instance,
       GATE_NETWORK: mode === 'demo' ? 'none' : 'bridge',
       DOCKER_HOST: 'unix:///var/run/docker.sock',
     });

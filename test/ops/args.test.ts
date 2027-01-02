@@ -49,3 +49,36 @@ test('refuse ambiguous input or unsupported operations before doing any work', (
     (e) => !String(e).includes('synthetic-private'),
   );
 });
+
+test('an instance is named once, live stays the default and demo keeps its flag', () => {
+  const parse = (arg: string) => parseCommand(arg.split(' '));
+  assert.deepEqual([parse('status')?.instance, parse('status')?.mode], ['live', 'live']);
+  assert.deepEqual([parse('--demo jobs')?.instance, parse('--demo jobs')?.mode], ['demo', 'demo']);
+  assert.equal(parse('--instance demo jobs')?.mode, 'demo');
+  assert.equal(parse('--instance live status')?.instance, 'live');
+  const named = parse('--instance t-two logs baileys');
+  assert.deepEqual([named?.instance, named?.mode, named?.argument], ['t-two', 'live', 'baileys']);
+  assert.equal(parse('--instance=t-two unit')?.command, 'unit');
+  const created = parse('--instance t-two setup --viewer-port 4670 --webhook-port 3020');
+  assert.deepEqual(
+    [created?.values['viewer-port'], created?.values['webhook-port']],
+    ['4670', '3020'],
+  );
+  assert.equal(parse('--instance t-two'), undefined);
+  for (const arg of [
+    '--demo --instance t-two status',
+    '--instance t-two --instance t-three status',
+    '--instance Live status',
+    '--instance example status',
+    '--instance ../live status',
+    '--instance ' + 'x'.repeat(25) + ' status',
+    '--demo unit',
+    'setup --viewer-port 4670 --webhook-port 3020',
+    '--demo setup --viewer-port 4670 --webhook-port 3020',
+    '--instance t-two setup --viewer-port 4670',
+    '--instance t-two setup --viewer-port 80 --webhook-port 3020',
+    '--instance t-two setup --viewer-port 4670 --webhook-port 65536',
+    '--instance t-two start --viewer-port 4670 --webhook-port 3020',
+  ])
+    assert.throws(() => parse(arg), arg);
+});

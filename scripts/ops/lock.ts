@@ -1,7 +1,7 @@
 import { chmodSync, lstatSync, mkdirSync } from 'node:fs';
 import { lockFile } from '../../src/shared/lock.ts';
 import { OperatorError, type Invocation } from './args.ts';
-import { checkPrivate, type Mode } from './config.ts';
+import { checkPrivate } from './config.ts';
 import { sockets } from './layout.ts';
 
 export function privateDirectory(path: string) {
@@ -14,8 +14,8 @@ export function privateDirectory(path: string) {
   }
 }
 
-export function checkRestore(mode: Invocation['mode']) {
-  if (lstatSync('private/restore-' + mode, { throwIfNoEntry: false }))
+export function checkRestore(instance: string) {
+  if (lstatSync('private/restore-' + instance, { throwIfNoEntry: false }))
     throw new OperatorError(
       'An earlier restore was interrupted. Keep services stopped and see the recovery section in docs/operations.md.',
     );
@@ -23,11 +23,11 @@ export function checkRestore(mode: Invocation['mode']) {
 
 // An advisory per-checkout lock for operator actions. A crash or Ctrl+C
 // releases the SQLite lock without requiring stale PID or lock file cleanup.
-export function acquire(mode: Invocation['mode'], command?: Invocation['command']) {
+export function acquire(instance: string, command?: Invocation['command']) {
   privateDirectory('private');
-  if (command !== 'stop') checkRestore(mode);
+  if (command !== 'stop') checkRestore(instance);
   try {
-    return lockFile('private/' + mode + '.lock', 'operator');
+    return lockFile('private/' + instance + '.lock', 'operator');
   } catch {
     throw new OperatorError(
       'Operator lock unavailable. Check for another action in progress or unsafe permissions under private/.',
@@ -37,11 +37,11 @@ export function acquire(mode: Invocation['mode'], command?: Invocation['command'
 
 // Docker labels are not a lock. Also exclude local services for the whole
 // offline operation, including the interval between the restore renames.
-export function withServiceLocks<T>(mode: Mode, action: () => T): T {
-  const base = 'data/' + mode + '/ipc';
+export function withServiceLocks<T>(instance: string, action: () => T): T {
+  const base = 'data/' + instance + '/ipc';
   const locks: ReturnType<typeof lockFile>[] = [];
   try {
-    for (const path of ['data', 'data/' + mode, base]) {
+    for (const path of ['data', 'data/' + instance, base]) {
       if (!lstatSync(path, { throwIfNoEntry: false })) return action();
       const issue = checkPrivate(path, 'directory');
       if (issue) throw new OperatorError(issue);

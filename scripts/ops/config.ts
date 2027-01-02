@@ -3,9 +3,18 @@
 import { lstatSync, readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 import { OperatorError } from './args.ts';
-import { persistent, ipc, optionalKeys, providers, serviceSecrets } from './layout.ts';
+import {
+  persistent,
+  ipc,
+  modeOf,
+  optionalKeys,
+  providers,
+  safeAbsolute,
+  serviceSecrets,
+  type Mode,
+} from './layout.ts';
 
-export type Mode = 'live' | 'demo';
+export type { Mode };
 
 // Compose substitutes these for blank or missing settings.
 const defaults: Record<string, string> = {
@@ -29,7 +38,7 @@ const defaults: Record<string, string> = {
 export function checkPrivate(path: string, kind: 'directory' | 'file'): string | undefined {
   try {
     const stat = lstatSync(path, { throwIfNoEntry: false });
-    if (!stat) return `Missing ${path}. Run setup for this mode.`;
+    if (!stat) return `Missing ${path}. Run setup for this instance.`;
     const shape = kind === 'directory' ? stat.isDirectory() : stat.isFile() && stat.nlink === 1;
     if (shape && stat.uid === process.getuid?.() && !(stat.mode & 0o077)) return;
   } catch {
@@ -59,12 +68,13 @@ function validOrigin(value: string) {
   }
 }
 
-/** Reads .env.<mode> from the working directory and keeps only settings named in .env.example. */
-export function readConfig(mode: Mode): Record<string, string> {
+/** Reads .env.<instance> from the working directory and keeps only settings named in .env.example. */
+export function readConfig(instance: string): Record<string, string> {
   const uid = process.getuid?.(),
     gid = process.getgid?.();
   if (!uid || !gid) throw new OperatorError('Use an unprivileged Linux user with Docker access.');
-  const file = '.env.' + mode;
+  const mode = modeOf(instance);
+  const file = '.env.' + instance;
   const issue = checkPrivate(file, 'file');
   if (issue) throw new OperatorError(issue);
   let env: NodeJS.Dict<string>, known: string[];
@@ -96,6 +106,10 @@ export function readConfig(mode: Mode): Record<string, string> {
     'set VIEWER_PORT to a port from 1024 to 65535.',
   );
   expect(
+    !env.GOWA_ENV_FILE || safeAbsolute(env.GOWA_ENV_FILE),
+    'GOWA_ENV_FILE must be blank or an absolute path of letters, digits, dots, dashes and underscores.',
+  );
+  expect(
     !env.VIEWER_SERVE_ORIGIN || validOrigin(env.VIEWER_SERVE_ORIGIN),
     'VIEWER_SERVE_ORIGIN must be blank or one exact https://machine.tailnet.ts.net origin, with an optional port and no trailing slash.',
   );
@@ -105,8 +119,9 @@ export function readConfig(mode: Mode): Record<string, string> {
 }
 
 /** Lists what must be fixed before starting services, as actionable messages. */
-export function readiness(mode: Mode, config: Record<string, string>): string[] {
-  const file = '.env.' + mode;
+export function readiness(instance: string, config: Record<string, string>): string[] {
+  const mode = modeOf(instance);
+  const file = '.env.' + instance;
   const get = (key: string) => config[key] || defaults[key] || '';
   const issues: string[] = [];
   const add = (issue: string | undefined) => issue && issues.push(issue);
@@ -192,17 +207,17 @@ export function readiness(mode: Mode, config: Record<string, string>): string[] 
 
   // Children of a missing or unsafe parent would only repeat its issue.
   const parents = (base: string) => {
-    const found = [base, `${base}/${mode}`].map((path) => checkPrivate(path, 'directory'));
+    const found = [base, `${base}/${instance}`].map((path) => checkPrivate(path, 'directory'));
     found.forEach(add);
     return !found.some(Boolean);
   };
   if (parents('data'))
     for (const dir of [...persistent, ...ipc])
-      add(checkPrivate(`data/${mode}/${dir}`, 'directory'));
+      add(checkPrivate(`data/${instance}/${dir}`, 'directory'));
   if (parents('secrets')) {
     const seen = new Set<string>();
     for (const name of serviceSecrets) {
-      const path = `secrets/${mode}/${name}`;
+      const path = `secrets/${instance}/${name}`;
       const issue = checkPrivate(path, 'file');
       if (issue) {
         add(issue);
@@ -218,7 +233,7 @@ export function readiness(mode: Mode, config: Record<string, string>): string[] 
       seen.add(key);
     }
     for (const name of providers) {
-      const path = `secrets/${mode}/${name}`;
+      const path = `secrets/${instance}/${name}`;
       add(
         checkPrivate(path, 'file') ??
           (mode === 'live' && required.has(name) && !read(path)
@@ -237,7 +252,7 @@ export function readiness(mode: Mode, config: Record<string, string>): string[] 
         `Put the agent key from tool-permit, which starts with tpk_, alone on one line in ${path}, or clear TOOL_PERMIT_URL in ${file}.`,
     };
     for (const name of optionalKeys) {
-      const path = `secrets/${mode}/${name}`;
+      const path = `secrets/${instance}/${name}`;
       add(checkPrivate(path, 'file') ?? ((mode === 'live' && missing[name]?.(path)) || undefined));
     }
   }

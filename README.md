@@ -39,7 +39,7 @@ The commands below use the default `WHATSAPP_TRANSPORT=baileys`. To use an exist
 ./agent start                 # include the linked Baileys adapter
 ```
 
-For daily use, try `./agent status`, `./agent logs core -f`, `./agent jobs` and `./agent viewer`. The CLI defaults to **live**. Add `--demo` to operate the separate offline project, for example `./agent --demo status`. Imports, failed-job retries and restores preview by default.
+For daily use, try `./agent status`, `./agent logs core -f`, `./agent jobs` and `./agent viewer`. The CLI defaults to the instance **live**. Add `--demo` to operate the separate offline project, for example `./agent --demo status`. To run more agents from the same checkout, one per chat, each with its own settings, storage, keys, containers and ports, create them with `./agent --instance NAME setup --viewer-port N --webhook-port N` and operate them with `--instance NAME`. See [several agents](docs/operations.md#several-agents-from-one-checkout). Imports, failed-job retries and restores preview by default.
 
 A single always-on Linux machine runs the linked-device connection, local workers and SQLite databases. There is no hosting subscription required by the software. **Live model, embedding and transcription calls can cost money.** By default the gate stops the smart model at an estimated [20 US dollars within 24 hours](docs/models.md#daily-budget). Select providers and limits deliberately, particularly before importing history.
 
