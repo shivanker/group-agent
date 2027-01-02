@@ -57,6 +57,18 @@ test('each GOWA adapter instance reads its own settings and the credential file 
     ['t-two:own', 'r'.repeat(32), 3030, 3020],
   );
   assert.equal(settings('live').auth, 'gowa:shared');
+  // Calls and requests between agents are off unless set to the literal true.
+  const off = ({ env }: ReturnType<typeof settings>) => [
+    env.CALLS,
+    env.AGENT_REQUESTS,
+    env.ANSWER_AGENTS,
+  ];
+  assert.deepEqual(off(two), ['false', 'false', 'false']);
+  instance('t-two', { GOWA_ENV_FILE: join(root, 'router-t-two.env'), CALLS: 'true' });
+  assert.deepEqual(off(settings('t-two')), ['true', 'false', 'false']);
+  instance('t-two', { GOWA_ENV_FILE: join(root, 'router-t-two.env'), ANSWER_AGENTS: 'yes' });
+  assert.throws(() => settings('t-two'));
+  instance('t-two', { GOWA_ENV_FILE: join(root, 'router-t-two.env') });
 
   // The same checks on the two values as before, whichever file holds them.
   for (const [auth, secret] of [

@@ -74,6 +74,9 @@ services:
       DIRECT_TAGS_ONLY: '${DIRECT_TAGS_ONLY:-false}'
       SCHEDULES: '${SCHEDULES:-false}'
       TIMEZONE: ${TIMEZONE:-UTC}
+      CALLS: '${CALLS:-false}'
+      AGENT_REQUESTS: '${AGENT_REQUESTS:-false}'
+      ANSWER_AGENTS: '${ANSWER_AGENTS:-false}'
       MAX_MEDIA_MB: '${MAX_MEDIA_MB:-32}'
     secrets: [gate-core, core, adapter, import, members, operator]
     volumes:

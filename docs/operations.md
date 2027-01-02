@@ -240,6 +240,25 @@ What changes follows from the JID alone:
 - Edits, deletions, media and voice notes work as in a group. Only the author can delete a message. Reactions and receipts are ignored in both.
 - GOWA names the chat by the person's phone JID once it knows their LID. An event that it cannot resolve from a LID is dropped.
 
+## Calls and other agents
+
+Optional, GOWA only, each off by default. These settings need a router between GOWA and the agents of one WhatsApp account: a service that speaks GOWA's REST paths and webhooks to each agent with that agent's own credentials, and that adds voice calls and requests between agents. Its config, not this project, decides who may be rung and which agent may reach which. Set `GOWA_PORT` to the router's port and `GOWA_ENV_FILE` to this instance's credential file, as [above](#several-agents-from-one-checkout). `./agent doctor` reports any of them on without `WHATSAPP_TRANSPORT=gowa` and `GOWA_ENV_FILE`, and the services do not start until that is fixed.
+
+| Setting in `.env.<name>` | What it switches on                                                                                                                     |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `CALLS=true`             | The agent can ask the router to ring whoever sent the message it answers, and talks on calls that the router passes on.                 |
+| `AGENT_REQUESTS=true`    | The agent can ask the agents that the router lists a question, or hand them a task, and posts what they answer when it comes.           |
+| `ANSWER_AGENTS=true`     | Other agents can ask this one questions. It answers from the chat and its memory, and keeps nothing of the question. It takes no tasks. |
+
+Each setting is read by the core and the GOWA adapter, so after a change run `./agent doctor`, `./agent restart` and `systemctl --user restart group-agent-gowa`. With all three off the adapter serves only `/gowa/webhook`, as before.
+
+- **The adapter's routes.** The router reaches the adapter at the origin of its webhook: `/voice` for calls with `CALLS=true` and `/a2a` for questions with `ANSWER_AGENTS=true`. Each is signed like a webhook, with the same secret. Without its setting a route answers 404.
+- **A call's lines** become messages of the chat, said by the person or by the agent, with IDs that start with `voice-`. They go through the queue, the gate and the core like any message, so the agent remembers the call as part of the chat. No 👀 is shown for them.
+- **A question on a call** is an addressed message. The adapter holds the call's request until the answer or the call's deadline, at most 60 seconds, and then gives the answer to the call and sends nothing on WhatsApp. An answer that comes later goes to a direct chat as an ordinary message, and is dropped in a group, because what one member asked on a call is no news for the others. A restart of the adapter in mid-call makes the open questions late in the same way. In intake mode a call's lines are kept and no question is answered.
+- **A call is asked for** only about a message that is still in the chat and was not the agent's own. The router decides who is rung and whether a call is allowed.
+- **A request to another agent** waits for up to 45 seconds for its answer, then the core looks again from time to time, as for an [API request](#api-requests). The list of agents it may reach is read from the router at most once a minute.
+- **A question from another agent** is answered in the background. The router fetches the answer. Finished answers are kept in memory for an hour and lost at a restart, which the asking agent hears as not known.
+
 ## A starting persona
 
 To give an instance its own voice from the start, put its persona in `data/<mode>/core/starting-persona.md` before the core first starts: one entry per line, at most 500 characters each and 2,500 in all. Blank lines and lines that start with `#` are skipped, and so is a leading `- `. Make it a regular file that only you can read and write (`chmod 600`), or backups refuse it. An instance without the file starts with the defaults for its kind of chat.

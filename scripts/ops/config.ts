@@ -29,6 +29,9 @@ const defaults: Record<string, string> = {
   WEB_SEARCH: 'false',
   FETCH_IMPORTED_LINKS: 'false',
   SCHEDULES: 'false',
+  CALLS: 'false',
+  AGENT_REQUESTS: 'false',
+  ANSWER_AGENTS: 'false',
   TIMEZONE: 'UTC',
   MAX_MEDIA_MB: '32',
   AUDIT_DAYS: '30',
@@ -152,8 +155,17 @@ export function readiness(instance: string, config: Record<string, string>): str
     'WEB_SEARCH',
     'FETCH_IMPORTED_LINKS',
     'SCHEDULES',
+    'CALLS',
+    'AGENT_REQUESTS',
+    'ANSWER_AGENTS',
   ])
     if (!['true', 'false'].includes(get(key))) add(`Set ${key} in ${file} to true or false.`);
+  // These talk to the router, which takes the place of GOWA only with a credential file of its own.
+  for (const key of ['CALLS', 'AGENT_REQUESTS', 'ANSWER_AGENTS'])
+    if (get(key) === 'true' && (get('WHATSAPP_TRANSPORT') !== 'gowa' || !config.GOWA_ENV_FILE))
+      add(
+        `${key}=true in ${file} needs WHATSAPP_TRANSPORT=gowa and GOWA_ENV_FILE naming this agent's router credentials, with GOWA_PORT set to the router's port.`,
+      );
   // Mirrors validZone in src/shared/schedule.ts.
   try {
     if (!/^[A-Za-z0-9_+/-]{1,64}$/.test(get('TIMEZONE'))) throw new Error();

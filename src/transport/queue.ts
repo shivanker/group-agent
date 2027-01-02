@@ -240,6 +240,23 @@ export function messages<Media>(db: DatabaseSync, groupId: string) {
         .get(digest(handle), now - replyWindowMs, now + 60_000);
       if (!row) throw new InvalidCapability('Invalid or consumed reply handle');
     },
+    /** The message that an unspent reply handle answers. */
+    replyTo(handle: string) {
+      const row = db.prepare('SELECT id FROM current WHERE reply=?').get(digest(handle));
+      return row ? String(row.id) : undefined;
+    },
+    /**
+     * Whether this chat has the message and it is still there. One that this adapter sent, or
+     * that one of the given senders (the account itself) wrote, does not count.
+     */
+    has(messageId: string, exclude: string[] = []) {
+      const row = db
+        .prepare(
+          "SELECT participant FROM current WHERE id=? AND kind!='delete' AND id NOT IN (SELECT id FROM sent)",
+        )
+        .get(messageId);
+      return !!row && !exclude.includes(String(row.participant));
+    },
     consume(handle: string, now = Date.now()) {
       // A committed claim precedes any send, including the first network await.
       const row = db

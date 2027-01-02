@@ -207,6 +207,23 @@ test('live readiness requires a group and the keys the gate needs', { skip }, (t
   assert.deepEqual(check(), needsKey);
   write('tool-permit', 'tpk_' + 'k'.repeat(43) + '\n');
   assert.deepEqual(check(), []);
+  // Calls and requests between agents go through the router, with a credential file of its own.
+  const routed = {
+    ...live,
+    WHATSAPP_TRANSPORT: 'gowa',
+    GOWA_SELF_JID: gowa.GOWA_SELF_JID,
+    GOWA_ENV_FILE: '/home/someone/router/family.env',
+  };
+  for (const key of ['CALLS', 'AGENT_REQUESTS', 'ANSWER_AGENTS']) {
+    env({ ...live, WHATSAPP_TRANSPORT: 'gowa', GOWA_SELF_JID: gowa.GOWA_SELF_JID, [key]: 'true' });
+    assert.deepEqual(check(), [
+      `${key}=true in .env.live needs WHATSAPP_TRANSPORT=gowa and GOWA_ENV_FILE naming this agent's router credentials, with GOWA_PORT set to the router's port.`,
+    ]);
+    env({ ...routed, [key]: 'true' });
+    assert.deepEqual(check(), []);
+    env({ ...routed, [key]: 'yes' });
+    assert.deepEqual(check(), [`Set ${key} in .env.live to true or false.`]);
+  }
 });
 
 test('readiness reports invalid settings and unsafe storage without values', { skip }, (t) => {

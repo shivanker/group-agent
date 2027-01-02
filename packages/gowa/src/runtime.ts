@@ -11,8 +11,11 @@ import { isDirectChat, type ChatEvent } from '../../../src/shared/event.ts';
 import { listenLocal, readBytes, RpcError, type Endpoint } from '../../../src/shared/rpc.ts';
 import { forward, messages, openState, replyWindowMs, user } from '../../../src/transport/queue.ts';
 import { reactions } from '../../../src/transport/reactions.ts';
+import { answerAgents } from './a2a.ts';
 import { gowaClient, readMedia } from './client.ts';
 import { normalize, type MediaRef } from './normalize.ts';
+import { agents, routerClient } from './router.ts';
+import { isVoice, voiceCalls } from './voice.ts';
 
 type Options = Parameters<typeof gowaClient>[0] & {
   lid?: string;
@@ -21,6 +24,13 @@ type Options = Parameters<typeof gowaClient>[0] & {
   mode: 'intake' | 'live';
   /** Also post messages that answer no tag, such as one a member planned. Off by default. */
   schedules?: boolean;
+  // Each of these needs the router in place of GOWA. Off by default.
+  /** Voice calls: asking the router to ring the sender, and the calls it passes on. */
+  calls?: boolean;
+  /** Questions and tasks for other agents. */
+  agentRequests?: boolean;
+  /** Questions from other agents. */
+  answerAgents?: boolean;
   maxMediaBytes: number;
   dataDir: string;
   mediaDir: string;
@@ -35,6 +45,19 @@ export async function startGowa(options: Options) {
   const client = gowaClient(options);
   const direct = isDirectChat(groupId);
   const deliver = delivery(groupId, core, gate);
+  const router = routerClient(options);
+  const peers = options.agentRequests ? agents(router) : undefined;
+  const voice = options.calls
+    ? voiceCalls({
+        groupId,
+        self: options.self,
+        mode,
+        core,
+        accept: (incoming) => queue.accept(incoming),
+        wake: () => outbox?.wake(),
+      })
+    : undefined;
+  const asked = options.answerAgents ? answerAgents({ core, mode }) : undefined;
   // Take the same exclusive socket lock as Baileys before opening any state.
   let db: ReturnType<typeof openState> | undefined;
   let queue: ReturnType<typeof messages<MediaRef>>;
@@ -53,6 +76,9 @@ export async function startGowa(options: Options) {
     if (mode !== 'live') throw new InvalidCapability();
     if (!outbox || stopping) throw new AdapterUnavailable();
     queue.checkReply(handle, Date.now());
+    const id = queue.replyTo(handle) ?? '';
+    // A call needs no WhatsApp for its answer, and a group never gets a late one.
+    if (isVoice(id) && (voice?.waiting(id) || !direct)) return;
     if (!(await client.ready()) || stopping) throw new AdapterUnavailable();
   }
   // The caller has already spent what authorizes this send.
@@ -82,6 +108,12 @@ export async function startGowa(options: Options) {
       async reply(handle, text) {
         await ready(handle);
         const { id } = queue.consume(handle);
+        if (isVoice(id)) {
+          if (voice?.answer(id, text)) return;
+          // The call has moved on. What one member asked on it is no news for the group.
+          if (!direct) return console.warn('voice answer late, dropped');
+          return send(text);
+        }
         // One to one, quoting the message right above the answer only repeats it.
         const quoted = direct && queue.latest(id) ? undefined : id;
         await send(text, quoted).finally(() => eyes?.wake(id));
@@ -97,6 +129,22 @@ export async function startGowa(options: Options) {
           await send(text, queue.claimPost(trace, quotedId, scheduled)?.id);
         },
       }),
+      ...(options.calls && {
+        async callMe(messageId: string, reason: string) {
+          if (mode !== 'live') throw new InvalidCapability();
+          if (!outbox || stopping) throw new AdapterUnavailable();
+          // Only someone else's message that this chat still has can ask for a call.
+          const own = [user(options.self), user(options.lid)].filter((jid) => jid !== undefined);
+          if (!queue.has(messageId, own))
+            return { status: 'refused' as const, why: 'sender_unknown' as const };
+          return router.callMe(messageId, groupId, reason);
+        },
+      }),
+      ...(peers && {
+        agentPeers: () => peers.peers(),
+        agentRequest: ({ trace: _, ...request }) => peers.request(request),
+        agentCheck: (agent: string, id: string) => peers.check(agent, id),
+      }),
       async media(handle) {
         if (mode !== 'live') throw new InvalidCapability();
         if (!outbox || stopping) throw new AdapterUnavailable();
@@ -109,11 +157,21 @@ export async function startGowa(options: Options) {
     gate,
   );
 
+  // The router's calls, signed as its webhooks are. Absent unless the operator enabled them.
+  const routes: Record<string, (body: unknown, version?: string | string[]) => unknown> = {
+    ...(voice && { '/voice': (body: unknown) => voice.handle(body) }),
+    ...(asked && {
+      '/a2a': (body: unknown, version?: string | string[]) =>
+        asked.handle(body, typeof version === 'string' ? version : undefined),
+    }),
+  };
   const webhook = createServer(
     { requestTimeout: 15000, headersTimeout: 5000 },
     async (req, res) => {
       try {
-        if (req.method !== 'POST' || req.url !== '/gowa/webhook') throw new RpcError(404);
+        const route = req.url ?? '';
+        if (req.method !== 'POST' || (route !== '/gowa/webhook' && !Object.hasOwn(routes, route)))
+          throw new RpcError(404);
         const bytes = await readBytes(req, 2 * 1024 * 1024);
         const header = req.headers['x-hub-signature-256'];
         const expected = createHmac('sha256', secret).update(bytes).digest();
@@ -129,8 +187,20 @@ export async function startGowa(options: Options) {
         } catch {
           throw new RpcError(400);
         }
+        if (route !== '/gowa/webhook') {
+          const answer = await routes[route]!(body, req.headers['a2a-version']);
+          // A held answer should not hold up a restart as an open connection.
+          return res
+            .writeHead(200, {
+              'content-type': 'application/json',
+              'cache-control': 'no-store',
+              connection: 'close',
+            })
+            .end(JSON.stringify(answer));
+        }
         const incoming = normalize(body, options, queue.sent);
-        if (incoming) {
+        // Those IDs belong to lines of voice calls.
+        if (incoming && !isVoice(incoming.event.messageId)) {
           restrict(incoming.event);
           // Acknowledge only after the revision and pending delivery commit together.
           if (queue.accept(incoming)) outbox?.wake();
@@ -146,6 +216,8 @@ export async function startGowa(options: Options) {
   webhook.maxConnections = 32;
   async function close() {
     stopping = true;
+    voice?.stop();
+    peers?.stop();
     outbox?.stop();
     eyes?.stop();
     if (webhook.listening) await new Promise<void>((resolve) => webhook.close(() => resolve()));

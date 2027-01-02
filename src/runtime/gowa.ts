@@ -47,6 +47,10 @@ export function settings(instance: string) {
       GOWA_PORT: port,
       GOWA_WEBHOOK_PORT: port,
       GOWA_ENV_FILE: z.string().default(''),
+      // Each needs the router on GOWA_PORT in place of GOWA.
+      CALLS: z.enum(['true', 'false']).default('false'),
+      AGENT_REQUESTS: z.enum(['true', 'false']).default('false'),
+      ANSWER_AGENTS: z.enum(['true', 'false']).default('false'),
     })
     .parse(parseEnv(readFileSync('.env.' + instance, 'utf8')));
   // In a direct chat the person's deletions can name the chat by the account's LID.
@@ -68,8 +72,12 @@ async function main(instance: string) {
     webhookPort: env.GOWA_WEBHOOK_PORT,
     deviceId: env.GOWA_DEVICE_ID,
     mode: env.GOWA_MODE,
-    // The outcome of an API request is posted the same way as a planned message.
-    schedules: env.SCHEDULES === 'true' || !!env.TOOL_PERMIT_URL,
+    // The outcome of an API request, or of another agent's work, is posted the same way as a
+    // planned message.
+    schedules: env.SCHEDULES === 'true' || !!env.TOOL_PERMIT_URL || env.AGENT_REQUESTS === 'true',
+    calls: env.CALLS === 'true',
+    agentRequests: env.AGENT_REQUESTS === 'true',
+    answerAgents: env.ANSWER_AGENTS === 'true',
     maxMediaBytes: mediaLimit(env.MAX_MEDIA_MB),
     groupId: env.GROUP_ID,
     self: env.GOWA_SELF_JID,
