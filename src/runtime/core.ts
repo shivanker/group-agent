@@ -1,6 +1,8 @@
+import { answerAsked } from '../core/asked.ts';
 import { Memory } from '../core/memory/index.ts';
 import { importSpool } from '../core/media/spool.ts';
 import { coreServer } from '../core/server.ts';
+import { voiceBrief } from '../core/voice.ts';
 import { runWorkers } from '../core/worker.ts';
 import { remoteGate } from '../shared/gateway.ts';
 import { parseIssueRepos, parseRepos } from '../shared/github.ts';
@@ -29,8 +31,14 @@ run(async () => {
     schedules: !directTagsOnly && flag('SCHEDULES') ? { timezone } : undefined,
     // An outcome is posted when nobody tagged, and the gate holds the key. Only its switch is here.
     api: !demo && !directTagsOnly && !!parsePermitUrl(process.env.TOOL_PERMIT_URL),
+    // Both pass through the adapter to the router, which decides who is rung and who is asked.
+    // An answer from another agent is posted when nobody tagged, as an API outcome is.
+    calls: !demo && flag('CALLS'),
+    agents: !demo && !directTagsOnly && flag('AGENT_REQUESTS'),
     nativeVideoMaxBytes: nativeVideoLimit(config),
   };
+  // Other agents may ask what this chat knows. The answer writes nothing here.
+  const answerAgents = !demo && flag('ANSWER_AGENTS');
   const gate = endpoint('gate-core'),
     core = endpoint('core');
   const memory = new Memory({
@@ -52,7 +60,17 @@ run(async () => {
     readSecret('import'),
     readSecret('members'),
     operatorToken(readSecret('operator'), group),
-    { gate: (trace) => remoteGate(gate, trace), spool },
+    {
+      gate: (trace) => remoteGate(gate, trace),
+      spool,
+      ...(answerAgents && {
+        ask: (from: string, question: string, trace: string) =>
+          answerAsked(memory, remoteGate(gate, trace), features, group, from, question),
+      }),
+      ...(features.calls && {
+        brief: (reason: string | null) => voiceBrief(memory, group, reason, timezone),
+      }),
+    },
   );
   await listenLocal(server, core.socketPath);
   const stop = new AbortController();
@@ -79,6 +97,9 @@ run(async () => {
     features.schedules ? 'Members can plan later messages, with times in ' + timezone + '.' : '',
     features.issues.length ? 'Members can have GitHub issues filed and edited.' : '',
     features.api ? 'Members can ask for API requests through tool-permit.' : '',
+    features.calls ? 'The agent can ask for voice calls.' : '',
+    features.agents ? 'Members can have the agent ask other agents or hand them tasks.' : '',
+    answerAgents ? 'Other agents can ask what this chat knows.' : '',
   );
   await workers;
 });

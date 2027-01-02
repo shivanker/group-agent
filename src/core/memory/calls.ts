@@ -1,13 +1,14 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { AgentRequest } from '../../shared/agents.ts';
 import { openStates, type ApiAnswer, type ApiRequest } from '../../shared/permit.ts';
 
-/** An API request that a member's message led to. */
+/** An API request that a member's message led to, or a request to another agent. */
 export type ApiCall = ApiAnswer & {
   /** The row here. "id" is the name tool-permit gave the call. */
   row: number;
   /** The event that asked for it. */
   eventId: string;
-  request: ApiRequest;
+  request: ApiRequest | AgentRequest;
   time: number;
 };
 
@@ -46,7 +47,7 @@ export function readWaiting(db: DatabaseSync): ApiCall[] {
 export function startCall(
   db: DatabaseSync,
   job: number,
-  request: ApiRequest,
+  request: ApiRequest | AgentRequest,
   now: number,
 ): number | undefined {
   // What a cancelled or failed job left behind.
@@ -54,8 +55,12 @@ export function startCall(
   const same = readCalls(db, job).filter(
     (call) => JSON.stringify(call.request) === JSON.stringify(request),
   );
-  // Only reading again is harmless, and only when the last read is over and was allowed.
-  const read = request.method === 'GET' || request.method === 'HEAD';
+  // Only reading again is harmless, and only when the last read is over and was allowed. A
+  // question to another agent counts as a read, and a task handed to it as a change.
+  const read =
+    'agent' in request
+      ? request.kind === 'ask'
+      : request.method === 'GET' || request.method === 'HEAD';
   if (same.some((call) => !read || call.status !== 'succeeded')) return;
   return Number(
     db

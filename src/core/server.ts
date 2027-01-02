@@ -1,12 +1,15 @@
 import { createHash, createHmac } from 'node:crypto';
 import { z } from 'zod';
+import { agentRequest } from '../shared/agents.ts';
 import { eventSchema, type ChatEvent } from '../shared/event.ts';
+import { traceId } from '../shared/gateway.ts';
 import type { ModelClient } from '../shared/models.ts';
 import { rpcServer, RpcError } from '../shared/rpc.ts';
 import { maxImportMedia } from './backfill.ts';
 import { importHandle, type Spool } from './media/spool.ts';
 import type { Memory } from './memory/index.ts';
 import { screen } from './redact.ts';
+import type { Brief } from './voice.ts';
 
 export const batch = z.strictObject({
   commit: z.boolean(),
@@ -41,6 +44,22 @@ const retry = z.strictObject({
 
 const build = z.strictObject({ commit: z.boolean() });
 
+/** Another agent's question, as the adapter passes it on from the router. */
+const askedBody = z.strictObject({
+  from: agentRequest.shape.agent,
+  question: agentRequest.shape.text,
+  trace: traceId,
+});
+const briefBody = z.strictObject({ reason: z.string().max(1000).nullable() });
+
+/** What the core answers for a call or another agent. Each is absent unless switched on. */
+export type Voiced = {
+  /** Answers another agent's question, writing nothing. ANSWER_AGENTS. */
+  ask?: (from: string, question: string, trace: string) => Promise<{ text: string }>;
+  /** What the voice on a call starts from. CALLS. */
+  brief?: (reason: string | null) => Brief;
+};
+
 export function coreServer(
   memory: Memory,
   groupId: string,
@@ -49,9 +68,12 @@ export function coreServer(
   memberKey: string,
   operatorToken?: string,
   // Without a gate nothing is screened for credentials. Without a spool, imports are text only.
-  options: { gate?: (trace: string) => Pick<ModelClient, 'complete'>; spool?: Spool } = {},
+  options: {
+    gate?: (trace: string) => Pick<ModelClient, 'complete'>;
+    spool?: Spool;
+  } & Voiced = {},
 ) {
-  const { gate, spool } = options;
+  const { gate, spool, ask, brief } = options;
   if (operatorToken && (operatorToken === eventToken || operatorToken === importToken))
     throw new Error('Operator access requires a separate token');
   // Key member labels per installation, including import pseudonyms. Keep the
@@ -99,6 +121,29 @@ export function coreServer(
           const parsed = build.safeParse(body);
           if (!parsed.success) throw new RpcError(400);
           return memory.buildPages(parsed.data.commit);
+        },
+      },
+    }),
+    // The adapter alone holds the core's token, and it passes these on only when switched on.
+    ...(ask && {
+      '/v1/ask': {
+        token: eventToken,
+        limit: 128 * 1024,
+        run: (body: unknown) => {
+          const parsed = askedBody.safeParse(body);
+          if (!parsed.success) throw new RpcError(400);
+          return ask(parsed.data.from, parsed.data.question, parsed.data.trace);
+        },
+      },
+    }),
+    ...(brief && {
+      '/v1/voice-brief': {
+        token: eventToken,
+        limit: 8 * 1024,
+        run: (body: unknown) => {
+          const parsed = briefBody.safeParse(body);
+          if (!parsed.success) throw new RpcError(400);
+          return brief(parsed.data.reason);
         },
       },
     }),

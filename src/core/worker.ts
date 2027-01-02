@@ -13,7 +13,7 @@ import {
   type Features,
   type Reply,
 } from './answer.ts';
-import { checkCalls } from './api.ts';
+import { checkCalls, isAgent } from './api.ts';
 import { Clock } from './clock.ts';
 import { consolidate } from './consolidate.ts';
 import { organize } from './organize.ts';
@@ -149,7 +149,7 @@ async function work(options: WorkerOptions, job: Job, trace: string): Promise<Re
           memory.want(job);
           void adapter.react?.(job.event.replyHandle!, true);
         }
-        reply = await answer(memory, job, gate, features, clock);
+        reply = await answer(memory, job, gate, features, clock, { adapter, trace });
       } catch (error) {
         // Nobody asked by name, so a decision that cannot be made stays silent.
         if (!wanted) throw error;
@@ -168,11 +168,13 @@ async function work(options: WorkerOptions, job: Job, trace: string): Promise<Re
     case 'scheduled': {
       // Switched off since this was queued. It counts as done and posts nothing.
       const enabled =
-        job.kind === 'outcome' ? job.apiCall && features.api : job.schedule && features.schedules;
+        job.kind === 'outcome'
+          ? job.apiCall && (isAgent(job.apiCall.request) ? features.agents : features.api)
+          : job.schedule && features.schedules;
       if (!enabled || !adapter.post) return;
       let reply: Reply;
       try {
-        reply = await answer(memory, job, gate, features, clock);
+        reply = await answer(memory, job, gate, features, clock, { adapter, trace });
       } catch (error) {
         if (retryable(error) && job.attempts < maxAttempts) throw error;
         reply = unfinished(job);
@@ -231,7 +233,14 @@ export async function runWorkers(options: WorkerOptions, signal: AbortSignal) {
     }
   }
   // A waiting call is asked after again and again until it ends, also across a restart. On its own,
-  // because tool-permit holds each question. A stop does not wait for an answer.
+  // because tool-permit, or the adapter for another agent, holds each question. A stop does not
+  // wait for an answer.
+  const { adapter, features } = options;
+  const agents =
+    features.agents && adapter.agentCheck
+      ? (call: ApiCall) => (agent: string, id: string) =>
+          adapter.agentCheck!(agent, id, digest(call.eventId))
+      : undefined;
   async function outcomes() {
     const stopped = new Promise((resolve) => signal.addEventListener('abort', resolve));
     while (!signal.aborted) {
@@ -239,6 +248,7 @@ export async function runWorkers(options: WorkerOptions, signal: AbortSignal) {
         options.memory,
         (call) => options.gate(digest(call.eventId)),
         signal,
+        agents,
       ).catch(() => console.warn('Could not check API requests'));
       await Promise.race([check, stopped]);
       await delay(5000, undefined, { signal }).catch(() => {});
@@ -248,7 +258,7 @@ export async function runWorkers(options: WorkerOptions, signal: AbortSignal) {
     run('reply'),
     run('background'),
     run('memory'),
-    ...(options.features.schedules ? [clock()] : []),
-    ...(options.features.api ? [outcomes()] : []),
+    ...(features.schedules ? [clock()] : []),
+    ...(features.api || features.agents ? [outcomes()] : []),
   ]);
 }

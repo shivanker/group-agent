@@ -8,6 +8,7 @@ import {
   type ChatEvent,
 } from '../../shared/event.ts';
 import { postedUrls } from '../../shared/links.ts';
+import type { AgentRequest } from '../../shared/agents.ts';
 import type { ApiAnswer, ApiRequest } from '../../shared/permit.ts';
 import { steadyNow } from '../clock.ts';
 import {
@@ -391,7 +392,7 @@ export class Memory extends MemoryReader {
    * Records an API request before it leaves. Returns nothing if this message already sent the
    * same one, so that no retry of the job and no second thought of the model repeats it.
    */
-  startCall(job: Job, request: ApiRequest, now = Date.now()): number | undefined {
+  startCall(job: Job, request: ApiRequest | AgentRequest, now = Date.now()): number | undefined {
     return transaction(this.#db, () => startCall(this.#db, job.id, request, now));
   }
 
