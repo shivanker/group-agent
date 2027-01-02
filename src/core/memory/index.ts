@@ -499,6 +499,14 @@ export class Memory extends MemoryReader {
     this.#db.prepare('UPDATE jobs SET wanted=1 WHERE id=?').run(job.id);
   }
 
+  /**
+   * Records, before it is asked for, that this job asks for a voice call. False when it or an
+   * earlier try of it already did, also across a restart.
+   */
+  askForCall(job: Job): boolean {
+    return this.#db.prepare('UPDATE jobs SET rang=1 WHERE id=? AND rang=0').run(job.id).changes > 0;
+  }
+
   // Schedules and preferences change only together with the job that asked for it, after its
   // message was sent.
   finish(job: Job, changes: Changes = {}): void {

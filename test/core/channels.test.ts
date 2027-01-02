@@ -165,13 +165,18 @@ test('a reply can ask for one call, which names no number, and hears how it went
   const g = chat(t);
   const asked = await g.ask(
     '@123456789 ring me to talk the plan through',
-    callMe('Talk the plan through with member-0123456789, see https://example.org/x [u1]'),
+    callMe(
+      `Talk the plan through with member-0123456789 [m1, m2] and @447700900123, key ghp_${'a'.repeat(36)}, see https://example.org/x [u1]`,
+    ),
     callMe(),
     say('Ringing you now.'),
   );
   assert.equal(g.calls.length, 1);
   assert.equal(g.calls[0]!.messageId, asked.messageId);
-  assert.equal(g.calls[0]!.reason, 'Talk the plan through with a group member, see [link] [link]');
+  assert.equal(
+    g.calls[0]!.reason,
+    'Talk the plan through with a group member and @member, key [credential removed], see [link] [link]',
+  );
   assert.match(g.calls[0]!.trace, trace);
   assert.deepEqual(g.results(), [
     { status: 'ringing', note: 'The phone is ringing now. Still answer in text, briefly.' },
@@ -182,6 +187,22 @@ test('a reply can ask for one call, which names no number, and hears how it went
   assert.match(system, /you cannot choose who is rung/);
   assert.match(system, /you can only save notes, [^.]*ask for a voice call/);
   assert.deepEqual(g.replies, ['Ringing you now.']);
+});
+
+test('a job that runs again after asking for a call never asks again', async (t) => {
+  const g = chat(t);
+  await g.ask('@123456789 ring me', callMe(), new RpcError(503));
+  assert.equal(g.calls.length, 1);
+  g.restart();
+  t.mock.timers.tick(minute);
+  g.script.push(callMe(), say('I asked for the call already.'));
+  assert.ok(await g.next());
+  assert.deepEqual(g.results(), [{ error: 'Already asked for a call for this message.' }]);
+  assert.equal(g.calls.length, 1);
+  assert.deepEqual(g.replies, ['I asked for the call already.']);
+  // Another message is another job, and may ask.
+  await g.ask('@123456789 ring me again', callMe(), say('Ringing.'));
+  assert.equal(g.calls.length, 2);
 });
 
 test('a refused call is told with its reason, and a failed one as unknown', async (t) => {
@@ -376,6 +397,9 @@ test('a handoff gives up after 24 hours and a question after 25 minutes', async 
   assert.equal(await g.next(), false);
   t.mock.timers.setTime(start + 24 * hour);
   await g.check();
+  // A later request clears out calls over a day old, but not one whose outcome is still to be posted.
+  t.mock.timers.setTime(start + 24 * hour + minute);
+  await g.ask('@123456789 and lint', handoff('Fix lint'), say('Handed over.'));
   g.script.push(new RpcError(403));
   assert.ok(await g.next());
   assert.match(g.prompts.at(-1)!.outcome.note, /Never hand it over again/);
@@ -474,21 +498,44 @@ test('a question spoken on a call gets a short spoken answer after a read-back',
   );
   g.memory.ingest(message(2, 'Yes.', { origin: 'history', voice: true, ...line('t2') }));
   g.memory.ingest(message(3, 'Typed, not spoken.'));
+  // A yes on yesterday's call is a line of another call.
+  g.memory.ingest(
+    message(0, 'Yes, do it.', {
+      origin: 'history',
+      voice: true,
+      messageId: 'voice-c-Old_9-t4',
+      eventId: 'voice-old-t4',
+    }),
+  );
   g.memory.ingest(question(4, 'go ahead then', { voice: true, ...line('q3') }));
-  g.script.push(callMe(), say('Done, I handed it to T3 [m2] [u1].', { sources: ['m1', 'm2'] }));
+  g.script.push(
+    callMe(),
+    say('[m1, m2] [u1]'),
+    say('Done, I handed it to T3 [m2] [u1]. https://example.org/ci', { sources: ['m1', 'm2'] }),
+  );
   assert.ok(await g.next());
   const [first] = g.prompts as [Prompt];
   assert.match(first.system, /at most three short spoken sentences/);
   assert.match(first.system, /read the instruction back and that the person then said yes/);
+  assert.match(
+    first.system,
+    /those with "thisCall":true[^]*A read-back or a yes on an earlier call does not count/,
+  );
   assert.doesNotMatch(first.system, /"action":"call_me"/);
   assert.match(g.errors()[0]!, /^Invalid action\./);
-  assert.equal(first.current.voice, true);
+  assert.equal(
+    g.errors()[1],
+    'Nothing was left to say once references and links were taken out. Answer in words.',
+  );
+  assert.deepEqual([first.current.voice, first.current.thisCall], [true, true]);
+  type Line = { text: string; voice?: true; thisCall?: true };
   assert.deepEqual(
-    first.recent.map((line: { text: string; voice?: true }) => [line.text, line.voice]),
+    first.recent.map((line: Line) => [line.text, line.voice, line.thisCall]),
     [
-      ['Shall I hand the CI fix to T3? Say yes to go ahead.', true],
-      ['Yes.', true],
-      ['Typed, not spoken.', undefined],
+      ['Yes, do it.', true, undefined],
+      ['Shall I hand the CI fix to T3? Say yes to go ahead.', true, true],
+      ['Yes.', true, true],
+      ['Typed, not spoken.', undefined, undefined],
     ],
   );
   // No sources, no links and no lines added by the app.
@@ -526,7 +573,9 @@ function rows(dataDir: string) {
   }
 }
 
-test('an answer to another agent looks things up, writes nothing and cannot act', async (t) => {
+// "Writes nothing" is about the core's own store. The gate is a fake here: the real one still
+// keeps its audit record and counters for the model calls, as it does for every answer.
+test('an answer to another agent looks things up, writes nothing to the store and cannot act', async (t) => {
   t.mock.method(console, 'warn', () => {});
   const { db: first, options, open, close } = fixture(t, { groupId: 'unit-test', schedules: true });
   let db = first;
@@ -556,7 +605,7 @@ test('an answer to another agent looks things up, writes nothing and cannot act'
     JSON.stringify({ action: 'api_request', connection: 'code', method: 'GET', path: '/' }),
     handoff('x'),
     JSON.stringify({ action: 'search_group', query: 'venue' }),
-    say('The boathouse, agreed on 2026-11-22 [m1] by member-0123456789.', {
+    say('The boathouse, agreed on 2026-11-22 [m1, m1] by member-0123456789 [m1].', {
       sources: ['m1'],
       remember: [{ category: 'people', title: 'x', text: 'y' }],
     }),
@@ -643,7 +692,12 @@ test('the brief for a call keeps to its sizes and holds no refs, labels or links
       sourceIds: ['message-1'],
     })),
   });
-  for (let i = 0; i < 20; i++)
+  db.putPage({
+    path: `people/${label}.md`,
+    about: 'Someone',
+    claims: [{ text: 'x', sourceIds: ['message-1'] }],
+  });
+  for (let i = 0; i < 16; i++)
     db.putPage({
       path: `people/p${i}.md`,
       about: `Person ${i} [m3] ` + 'z'.repeat(150),
@@ -653,7 +707,7 @@ test('the brief for a call keeps to its sizes and holds no refs, labels or links
     db.putNote({
       category: 'open',
       title: `Note ${i}`,
-      text: `Open item ${i} for ${label} ` + 'n'.repeat(300),
+      text: `Open item ${i} for ${label} [m1, m2] ` + 'n'.repeat(300),
       status: 'confirmed',
       sourceIds: ['message-' + (i + 1)],
     });
@@ -675,7 +729,8 @@ test('the brief for a call keeps to its sizes and holds no refs, labels or links
   assert.equal(brief.recent.at(-1)!.who, 'you');
   assert.ok(brief.notes.length > 0);
   assert.match(brief.notes[0]!, /^Note 24: /);
-  assert.doesNotMatch(json, /\[[mu]\d+\]|member-[0-9a-f]{10}|https?:/);
+  assert.doesNotMatch(json, /\[[mu]\d|member-[0-9a-f]{10}|https?:/);
+  assert.ok(brief.pages.some((page) => page.path === 'people/a member.md'));
   assert.equal(brief.reason, 'Talk through with a member');
   assert.equal(brief.direct, false);
 

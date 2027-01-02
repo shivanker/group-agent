@@ -42,7 +42,7 @@ export function voiceBrief(
   const plain = (text: string) =>
     redactKnown(visibleText(text))
       .replace(written, '[link]')
-      .replace(/\s*\[[mu]\d+\]/g, '')
+      .replace(/\s*\[[mu]\d+(?:[\s,;]+[mu]\d+)*\]/g, '')
       .replace(memberLabel, someone)
       .trim();
   const persona: string[] = [];
@@ -60,7 +60,7 @@ export function voiceBrief(
     .filter(Boolean);
   const listed = pages
     .filter((page) => page.path !== indexPath)
-    .map((page) => ({ path: page.path, about: plain(page.about) }));
+    .map((page) => ({ path: plain(page.path), about: plain(page.about) }));
   // Newest first, so the oldest are the first to go.
   const notes = memory
     .looseNotes()

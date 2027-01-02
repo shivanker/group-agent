@@ -50,8 +50,11 @@ export function startCall(
   request: ApiRequest | AgentRequest,
   now: number,
 ): number | undefined {
-  // What a cancelled or failed job left behind.
-  db.prepare(`DELETE FROM api_calls WHERE time<? AND NOT ${open}`).run(now - 86_400_000);
+  // What a cancelled or failed job left behind. An outcome still to be posted keeps its call.
+  db.prepare(
+    `DELETE FROM api_calls WHERE time<? AND NOT ${open} AND id NOT IN (SELECT api_call FROM jobs
+     WHERE api_call IS NOT NULL AND status IN ('queued','running'))`,
+  ).run(now - 86_400_000);
   const same = readCalls(db, job).filter(
     (call) => JSON.stringify(call.request) === JSON.stringify(request),
   );

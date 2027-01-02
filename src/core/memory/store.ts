@@ -224,6 +224,9 @@ export function openStore(
       if (!columns.some((row) => row.name === 'started'))
         db.exec(`ALTER TABLE jobs ADD COLUMN started INTEGER;
           ALTER TABLE jobs ADD COLUMN wanted INTEGER NOT NULL DEFAULT 0`);
+      // Whether the job asked for a voice call, so that no later try of it asks again.
+      if (!columns.some((row) => row.name === 'rang'))
+        db.exec('ALTER TABLE jobs ADD COLUMN rang INTEGER NOT NULL DEFAULT 0');
       if (
         !db
           .prepare('PRAGMA table_info(notes)')
