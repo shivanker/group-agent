@@ -220,7 +220,7 @@ export function services(input: Invocation, config: Record<string, string>) {
         'Pair only in a private, interactive terminal without logging or redirection.',
       );
     console.info(
-      'Keep the QR private. After credentials are saved, press Ctrl+C and run ./agent start.',
+      `Keep the QR private. After credentials are saved, press Ctrl+C and run ${cli(instance)}start.`,
     );
     run('run', '--rm', '--no-deps', 'pair');
     return;

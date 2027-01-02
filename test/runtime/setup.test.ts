@@ -153,6 +153,9 @@ test(
       [env.MODE, env.GATE_NETWORK, env.VIEWER_PORT, env.GOWA_WEBHOOK_PORT, env.GOWA_ENV_FILE],
       ['live', 'bridge', '4670', '3020', ''],
     );
+    // Named in its own file, so Compose run by hand cannot fall back to live's storage.
+    assert.equal(env.INSTANCE, 't-two');
+    assert.equal(parseEnv(live).INSTANCE, undefined);
     assert.equal(statSync(path('data/t-two/adapter/gowa')).mode & 0o777, 0o700);
     assert.notEqual(read('secrets/t-two/core'), liveKey);
     assert.equal(read('.env.live'), live);

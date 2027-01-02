@@ -49,8 +49,10 @@ function ensure(path: string, content?: string) {
   else writeFileSync(path, content, { mode: 0o600, flag: 'wx' });
 }
 
+// A named instance's file also names it, so Compose run by hand with this file cannot
+// fall back to MODE and mount the live instance's data and secrets.
 let template = readFileSync('.env.example', 'utf8')
-  .replace('MODE=demo', 'MODE=' + mode)
+  .replace('MODE=demo', 'MODE=' + mode + (fixed ? '' : '\nINSTANCE=' + instance))
   .replace('RUN_AS=1000:1000', `RUN_AS=${uid}:${gid}`)
   .replace('GATE_NETWORK=none', mode === 'live' ? 'GATE_NETWORK=bridge' : 'GATE_NETWORK=none')
   .replace('VIEWER_PORT=4663', 'VIEWER_PORT=' + (viewerPort ?? (mode === 'live' ? 4664 : 4663)));
