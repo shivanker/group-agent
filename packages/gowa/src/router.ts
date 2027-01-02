@@ -79,8 +79,8 @@ export function routerClient(options: { port: number; auth: string }) {
       if (reply.status !== 200 || !peers.success) throw new AdapterUnavailable();
       return peers.data;
     },
-    async a2a(to: string, method: 'SendMessage' | 'GetTask', params: unknown) {
-      return call('POST', '/a2a/' + to, 15_000, { jsonrpc: '2.0', id: 1, method, params });
+    async a2a(to: string, method: 'SendMessage' | 'GetTask', params: unknown, timeoutMs: number) {
+      return call('POST', '/a2a/' + to, timeoutMs, { jsonrpc: '2.0', id: 1, method, params });
     },
   };
 }
@@ -151,12 +151,14 @@ export function answerOf(reply: Reply, agent: string, id?: string): ApiAnswer {
 /** Asks and hand-offs to other agents, as the core sees them. */
 export function agents(
   router: ReturnType<typeof routerClient>,
-  timing = { pollMs: 2_000, holdMs: 45_000, cacheMs: 60_000 },
+  // The router waits up to 60 seconds for a target to take a message: the relay may first have
+  // to start a thread.
+  timing = { pollMs: 2_000, holdMs: 45_000, cacheMs: 60_000, sendMs: 65_000, checkMs: 15_000 },
 ) {
   let cached: { peers: AgentPeer[]; until: number } | undefined;
   let stopped = false;
-  const check = async (agent: string, id: string) =>
-    answerOf(await router.a2a(agent, 'GetTask', { id }), agent, id);
+  const check = async (agent: string, id: string, timeoutMs = timing.checkMs) =>
+    answerOf(await router.a2a(agent, 'GetTask', { id }, timeoutMs), agent, id);
   return {
     async peers() {
       if (cached && Date.now() < cached.until) return cached.peers;
@@ -168,7 +170,6 @@ export function agents(
     },
     /** Sends it, then holds while the other agent works, as tool-permit holds a request. */
     async request({ agent, kind, text, fresh }: AgentRequest) {
-      const until = Date.now() + timing.holdMs;
       const message = {
         messageId: randomUUID(),
         role: 'ROLE_USER',
@@ -176,16 +177,25 @@ export function agents(
         metadata: { kind, fresh: fresh ?? false },
       };
       const sent = await router
-        .a2a(agent, 'SendMessage', { message, configuration: { returnImmediately: true } })
+        .a2a(
+          agent,
+          'SendMessage',
+          { message, configuration: { returnImmediately: true } },
+          timing.sendMs,
+        )
         .catch(() => {
           throw new AdapterUnavailable();
         });
       let answer = answerOf(sent, agent);
+      // Every look ends within the hold.
+      const until = Date.now() + timing.holdMs;
       while (answer.id && answer.status === 'running' && !stopped) {
-        if (Date.now() + timing.pollMs > until) break;
+        const left = until - Date.now() - timing.pollMs;
+        if (left <= 0) break;
         await sleep(timing.pollMs);
+        if (stopped) break;
         // A failed look says nothing new. The core asks again later.
-        answer = await check(agent, answer.id).catch(() => answer);
+        answer = await check(agent, answer.id, Math.min(left, timing.checkMs)).catch(() => answer);
       }
       return answer;
     },

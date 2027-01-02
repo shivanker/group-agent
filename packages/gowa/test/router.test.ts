@@ -96,7 +96,7 @@ test('a request holds while the other agent works, polling, and no longer than t
       return rpc(method === 'SendMessage' ? { task: task(state) } : task(state));
     },
   } as unknown as Router;
-  const timing = { pollMs: 20, holdMs: 200, cacheMs: 0 };
+  const timing = { pollMs: 20, holdMs: 200, cacheMs: 0, sendMs: 1_000, checkMs: 1_000 };
   const request = { agent: 't3', kind: 'handoff' as const, text: 'Fix CI' };
 
   states = ['TASK_STATE_WORKING', 'TASK_STATE_COMPLETED'];
@@ -118,10 +118,39 @@ test('a request holds while the other agent works, polling, and no longer than t
   assert.ok(sent.length >= 5 && sent.length <= 11, String(sent.length));
 
   // Stopping the adapter ends a hold at the next look.
-  const held = agents(router, { pollMs: 20, holdMs: 60_000, cacheMs: 0 });
+  const held = agents(router, { ...timing, holdMs: 60_000 });
   const stopped = held.request(request);
   held.stop();
   assert.equal((await stopped).status, 'running');
+});
+
+test('SendMessage waits as long as the router does, and no look outlasts the hold', async () => {
+  const looks: [string, number][] = [];
+  // A target that never answers a look: each one runs until its timeout.
+  let first = 'TASK_STATE_COMPLETED';
+  const router = {
+    async a2a(_to: string, method: string, _params: unknown, timeoutMs: number) {
+      looks.push([method, timeoutMs]);
+      if (method === 'SendMessage') return rpc({ task: task(first) });
+      await new Promise((resolve) => setTimeout(resolve, timeoutMs));
+      throw new Error('timeout');
+    },
+  } as unknown as Router;
+  const request = { agent: 't3', kind: 'handoff' as const, text: 'Fix CI' };
+  // By default the router's 60 s for a target fit in SendMessage's own timeout.
+  assert.equal((await agents(router).request(request)).status, 'succeeded');
+  assert.deepEqual(looks, [['SendMessage', 65_000]]);
+
+  looks.length = 0;
+  first = 'TASK_STATE_WORKING';
+  const timing = { pollMs: 20, holdMs: 300, cacheMs: 0, sendMs: 1_000, checkMs: 250 };
+  const began = Date.now();
+  assert.equal((await agents(router, timing).request(request)).status, 'running');
+  const spent = Date.now() - began;
+  assert.ok(spent < 400, String(spent));
+  const checks = looks.filter(([method]) => method === 'GetTask').map(([, ms]) => ms);
+  assert.ok(checks.length >= 1);
+  assert.ok(checks[0]! <= 280 && checks.every((ms) => ms > 0 && ms <= 250), String(checks));
 });
 
 test('the peers are kept for a while, and a router that cannot list them is unavailable', async () => {
@@ -135,7 +164,13 @@ test('the peers are kept for a while, and a router that cannot list them is unav
       return peers;
     },
   } as unknown as Router;
-  const cached = agents(router, { pollMs: 10, holdMs: 10, cacheMs: 50 });
+  const cached = agents(router, {
+    pollMs: 10,
+    holdMs: 10,
+    cacheMs: 50,
+    sendMs: 10,
+    checkMs: 10,
+  });
   assert.deepEqual(await cached.peers(), peers);
   assert.deepEqual(await cached.peers(), peers);
   assert.equal(asked, 1);

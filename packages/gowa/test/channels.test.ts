@@ -23,7 +23,12 @@ const trace = 'b'.repeat(32);
 const auth = 'family:router-token';
 const callId = 'c-AAAAAAAAAAAAAAAAAAAAAA';
 
-type Flags = { calls?: boolean; agentRequests?: boolean; answerAgents?: boolean };
+type Flags = {
+  calls?: boolean;
+  agentRequests?: boolean;
+  answerAgents?: boolean;
+  schedules?: boolean;
+};
 
 async function setup(t: TestContext, chat = groupId) {
   const cleanup = new AsyncDisposableStack();
@@ -384,8 +389,8 @@ test('a restart in mid-call lets the call go on and sends its answer as a late o
   }
 });
 
-test('a brief is fetched from the core, and intake answers no question', async (t) => {
-  const { start, stop, signed, briefs, events } = await setup(t);
+test('a brief is fetched from the core, and intake serves no call and sends no request', async (t) => {
+  const { start, stop, signed, briefs, events, client, routed } = await setup(t);
   await start({ calls: true });
   const brief = await signed('/voice', { op: 'brief', callId, reason: 'The plan' });
   assert.deepEqual(brief, {
@@ -394,9 +399,37 @@ test('a brief is fetched from the core, and intake answers no question', async (
   });
   assert.deepEqual(briefs, [{ reason: 'The plan' }]);
   await stop();
-  await start({ calls: true }, 'intake');
+  await start({ calls: true, agentRequests: true }, 'intake');
   assert.deepEqual(await signed('/voice', ask('q1')), { status: 200, body: { late: true } });
+  // Without a brief the router places no call.
+  assert.equal((await signed('/voice', { op: 'brief', callId, reason: null })).status, 403);
+  assert.equal(briefs.length, 1);
+  await assert.rejects(client.callMe!('ONE', 'Talk it through', trace), { status: 410 });
+  const request = { agent: 't3', kind: 'handoff' as const, text: 'Fix CI', trace };
+  await assert.rejects(client.agentRequest!(request), { status: 410 });
+  await assert.rejects(client.agentCheck!('t3', 'x', trace), { status: 410 });
+  assert.deepEqual(routed(), []);
   assert.deepEqual(events, []);
+});
+
+test('the outcome of something asked on a call goes to a direct chat unquoted, never to a group', async (t) => {
+  for (const chat of [groupId, person]) {
+    const { start, signed, next, client, sent } = await setup(t, chat);
+    await start({ calls: true, schedules: true });
+    const held = signed('/voice', ask('q1'));
+    const { messageId } = await next();
+    await signed('/voice', { op: 'ended', callId });
+    assert.deepEqual((await held).body, { late: true });
+    await client.post!('The owner approved it.', trace, messageId);
+    // Posted once only, as any outcome.
+    await assert.rejects(client.post!('The owner approved it.', trace, messageId), {
+      status: 410,
+    });
+    assert.deepEqual(
+      sent,
+      chat === person ? [{ phone: person, message: 'The owner approved it.' }] : [],
+    );
+  }
 });
 
 test("call_me asks the router only for another member's message that the chat has", async (t) => {

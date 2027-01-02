@@ -114,6 +114,8 @@ export function voiceCalls(options: {
       const prefix = `voice-${call.callId}-`;
       switch (call.op) {
         case 'brief':
+          // Intake makes no model calls, so the router's order for a call fails here.
+          if (mode !== 'live') throw new RpcError(403);
           return callLocal(core, '/v1/voice-brief', { reason: call.reason }, { timeoutMs: 4_500 });
         case 'turns': {
           let added = false;

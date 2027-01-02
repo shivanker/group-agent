@@ -58,6 +58,12 @@ export function settings(instance: string) {
     console.error('A direct chat needs GOWA_SELF_LID in .env.' + instance + '.');
     process.exit(1);
   }
+  // These talk to the router, never to GOWA with its own credentials.
+  if ([env.CALLS, env.AGENT_REQUESTS, env.ANSWER_AGENTS].includes('true') && !env.GOWA_ENV_FILE) {
+    const message = `CALLS, AGENT_REQUESTS and ANSWER_AGENTS need GOWA_ENV_FILE in .env.${instance}: this agent's router credentials.`;
+    console.error(message);
+    throw new Error(message);
+  }
   const { APP_BASIC_AUTH: auth, WHATSAPP_WEBHOOK_SECRET: secret } = parseEnv(
     readFileSync(gowaEnvFile(env.GOWA_ENV_FILE), 'utf8'),
   );

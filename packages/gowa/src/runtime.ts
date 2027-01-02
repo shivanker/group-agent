@@ -81,6 +81,10 @@ export async function startGowa(options: Options) {
     if (isVoice(id) && (voice?.waiting(id) || !direct)) return;
     if (!(await client.ready()) || stopping) throw new AdapterUnavailable();
   }
+  async function live<T>(run: () => Promise<T>) {
+    if (mode !== 'live') throw new InvalidCapability();
+    return run();
+  }
   // The caller has already spent what authorizes this send.
   async function send(text: string, quotedId?: string) {
     let id: string;
@@ -126,7 +130,13 @@ export async function startGowa(options: Options) {
           if (mode !== 'live') throw new InvalidCapability();
           if (!outbox || stopping || !(await client.ready()) || stopping)
             throw new AdapterUnavailable();
-          await send(text, queue.claimPost(trace, quotedId, scheduled)?.id);
+          const quote = queue.claimPost(trace, quotedId, scheduled)?.id;
+          // An outcome of something asked on a call is no news for the group, and quotes nothing.
+          if (quotedId && isVoice(quotedId)) {
+            if (!direct) return console.warn('voice outcome dropped');
+            return send(text);
+          }
+          await send(text, quote);
         },
       }),
       ...(options.calls && {
@@ -142,8 +152,8 @@ export async function startGowa(options: Options) {
       }),
       ...(peers && {
         agentPeers: () => peers.peers(),
-        agentRequest: ({ trace: _, ...request }) => peers.request(request),
-        agentCheck: (agent: string, id: string) => peers.check(agent, id),
+        agentRequest: ({ trace: _, ...request }) => live(() => peers.request(request)),
+        agentCheck: (agent: string, id: string) => live(() => peers.check(agent, id)),
       }),
       async media(handle) {
         if (mode !== 'live') throw new InvalidCapability();

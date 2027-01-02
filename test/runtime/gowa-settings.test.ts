@@ -68,6 +68,11 @@ test('each GOWA adapter instance reads its own settings and the credential file 
   assert.deepEqual(off(settings('t-two')), ['true', 'false', 'false']);
   instance('t-two', { GOWA_ENV_FILE: join(root, 'router-t-two.env'), ANSWER_AGENTS: 'yes' });
   assert.throws(() => settings('t-two'));
+  // Without their own credential file they would reach GOWA with its shared ones.
+  for (const key of ['CALLS', 'AGENT_REQUESTS', 'ANSWER_AGENTS']) {
+    instance('t-two', { [key]: 'true' });
+    assert.throws(() => settings('t-two'), /need GOWA_ENV_FILE in \.env\.t-two/);
+  }
   instance('t-two', { GOWA_ENV_FILE: join(root, 'router-t-two.env') });
 
   // The same checks on the two values as before, whichever file holds them.
