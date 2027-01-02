@@ -159,10 +159,14 @@ export async function answerAsked(
       continue;
     }
     if (choice.action === 'answer') {
-      const text = redactKnown(choice.text.replace(memberLabel, someone)).replace(
-        /\s*\[m\d+\]/g,
-        '',
-      );
+      const text = redactKnown(choice.text.replace(memberLabel, someone))
+        .replace(/\s*\[m\d+\]/g, '')
+        .trim();
+      // The asking agent needs words, and references alone are none.
+      if (!text) {
+        history.push({ error: 'That answer was only references. Answer in words, with dates.' });
+        continue;
+      }
       try {
         return { text: evidence.resolveLinks(text) };
       } catch {

@@ -210,6 +210,10 @@ test('a refused call is told with its reason, and a failed one as unknown', asyn
   g.called = new RpcError(502);
   await g.ask('@123456789 call me', callMe(), say('Not sure.'));
   assert.match(g.results()[0].error, /not known whether a call was placed/);
+  // The adapter answers 403 while calls are off there.
+  g.called = new RpcError(403);
+  await g.ask('@123456789 call me', callMe(), say('Off.'));
+  assert.partialDeepStrictEqual(g.results()[0], { status: 'refused', why: 'calls_off' });
 });
 
 test('a planned run can ask for a call with whoever planned it, and once only', async (t) => {
@@ -410,6 +414,12 @@ test('only a listed agent, in a way it allows; a handoff once, a question again'
   g.answer = { id: 'task-2', status: 'succeeded', text: 'Friday.' };
   await g.ask('@123456789 ask twice', ask('Friday?'), ask('Friday?'), say('Friday.'));
   assert.equal(g.sent.length, 5);
+
+  // The adapter answers 403 while requests are off there, so nothing left and nothing waits.
+  g.answer = new RpcError(403);
+  await g.ask('@123456789 once more', ask('Saturday?'), say('Off.'));
+  assert.deepEqual(g.results()[0].status, 'refused');
+  assert.match(g.results()[0].answer, /switched off/);
 });
 
 test('a job that runs again goes on from its handoff, and an apology names it', async (t) => {
@@ -449,16 +459,22 @@ test('when the router cannot list the agents, the prompt says so and offers none
 
 test('a question spoken on a call gets a short spoken answer after a read-back', async (t) => {
   const g = chat(t);
+  // As the adapter sends them: every id of a call starts with "voice-".
+  const line = (turn: string) => ({
+    messageId: `voice-c-AbC_12-${turn}`,
+    eventId: `voice-${turn}`,
+  });
   g.memory.ingest(
     message(1, 'Shall I hand the CI fix to T3? Say yes to go ahead.', {
       fromMe: true,
       origin: 'history',
       voice: true,
+      ...line('t1'),
     }),
   );
-  g.memory.ingest(message(2, 'Yes.', { origin: 'history', voice: true }));
+  g.memory.ingest(message(2, 'Yes.', { origin: 'history', voice: true, ...line('t2') }));
   g.memory.ingest(message(3, 'Typed, not spoken.'));
-  g.memory.ingest(question(4, 'go ahead then', { voice: true }));
+  g.memory.ingest(question(4, 'go ahead then', { voice: true, ...line('q3') }));
   g.script.push(callMe(), say('Done, I handed it to T3 [m2] [u1].', { sources: ['m1', 'm2'] }));
   assert.ok(await g.next());
   const [first] = g.prompts as [Prompt];
@@ -572,6 +588,22 @@ test('an answer to another agent looks things up, writes nothing and cannot act'
   assert.equal('current' in prompts[0]!, false);
   assert.equal(prompts[0]!.notes[0].text, 'The boathouse');
   assert.equal(prompts[0]!.index.facts[0].text, 'A band.');
+});
+
+test('an answer to another agent is never empty', async (t) => {
+  const { db } = fixture(t, { groupId: 'unit-test' });
+  db.ingest(message(1, 'Friday it is.'));
+  const script = [say('[m1]'), say('Friday, as said on 2026-11-22.')];
+  const errors: (string | undefined)[] = [];
+  const gate = fakeGate({
+    complete: async ({ prompt }) => {
+      errors.push(...JSON.parse(prompt).history.map((turn: { error?: string }) => turn.error));
+      return script.shift()!;
+    },
+  });
+  const { text } = await answerAsked(db, gate, features, 'unit-test', 'master', 'When?');
+  assert.equal(text, 'Friday, as said on 2026-11-22.');
+  assert.deepEqual(errors, ['That answer was only references. Answer in words, with dates.']);
 });
 
 test('an answer to another agent has 12 turns and 120 seconds', async (t) => {

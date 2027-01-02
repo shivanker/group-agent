@@ -14,6 +14,7 @@ import { maxPrompt, type Gateway } from '../shared/gateway.ts';
 import { githubRequest, issueChange, sourceRepo, type IssueChange } from '../shared/github.ts';
 import { apiRequest, openStates, type ApiRequest } from '../shared/permit.ts';
 import { localTime, nextRun, parseCron, parseTime, validZone } from '../shared/schedule.ts';
+import { RpcError } from '../shared/rpc.ts';
 import { searchTerms } from '../shared/search.ts';
 import { isAgent, maxWaiting, requestApi, shown as shownRequest, told } from './api.ts';
 import { Clock, OutOfTime, requestMs } from './clock.ts';
@@ -1274,7 +1275,12 @@ export async function answer(
           data =
             full ??
             (await requestApi(memory, job, gate, parsed.data, half, (request) =>
-              adapter!.agentRequest!({ ...request, trace }),
+              adapter!.agentRequest!({ ...request, trace }).catch((error) => {
+                // The adapter refuses the route only while requests are off there: nothing left.
+                if (error instanceof RpcError && error.status === 403)
+                  return { status: 'refused', text: 'Requests to other agents are switched off.' };
+                throw error;
+              }),
             ));
           break;
         }
@@ -1292,8 +1298,11 @@ export async function answer(
             .replace(/\[u\d+\]/g, '[link]');
           const answered = await clock
             .lookup(() => adapter!.callMe!(event.messageId, reason, trace))
-            .catch((error) => {
+            .catch((error): CallAnswer | undefined => {
               if (error instanceof OutOfTime) throw error;
+              // The adapter refuses the route only while calls are off there, so nobody is rung.
+              if (error instanceof RpcError && error.status === 403)
+                return { status: 'refused', why: 'calls_off' };
             });
           const parsed = callAnswer.safeParse(answered);
           data = parsed.success
