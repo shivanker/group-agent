@@ -7,7 +7,7 @@ import {
   AmbiguousSend,
   InvalidCapability,
 } from '../../../src/shared/adapter.ts';
-import type { ChatEvent } from '../../../src/shared/event.ts';
+import { isDirectChat, type ChatEvent } from '../../../src/shared/event.ts';
 import { listenLocal, readBytes, RpcError, type Endpoint } from '../../../src/shared/rpc.ts';
 import { forward, messages, openState, replyWindowMs, user } from '../../../src/transport/queue.ts';
 import { reactions } from '../../../src/transport/reactions.ts';
@@ -33,6 +33,7 @@ export async function startGowa(options: Options) {
   const { groupId, secret, gate, core, adapter, mode } = options;
   if (!secret || !['intake', 'live'].includes(mode)) throw new Error('Missing GOWA settings');
   const client = gowaClient(options);
+  const direct = isDirectChat(groupId);
   const deliver = delivery(groupId, core, gate);
   // Take the same exclusive socket lock as Baileys before opening any state.
   let db: ReturnType<typeof openState> | undefined;
@@ -81,7 +82,9 @@ export async function startGowa(options: Options) {
       async reply(handle, text) {
         await ready(handle);
         const { id } = queue.consume(handle);
-        await send(text, id).finally(() => eyes?.wake(id));
+        // One to one, quoting the message right above the answer only repeats it.
+        const quoted = direct && queue.latest(id) ? undefined : id;
+        await send(text, quoted).finally(() => eyes?.wake(id));
       },
       async react(handle, on) {
         eyes?.set(handle, on);

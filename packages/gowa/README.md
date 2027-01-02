@@ -1,6 +1,6 @@
 # Reuse a local GOWA session
 
-The host receiver accepts signed webhooks for **one account and one group** from stock [GOWA v9.12.3](https://github.com/aldinokemal/go-whatsapp-web-multidevice/tree/v9.12.3). The personal relay can keep using the same linked device. No QR scan or `./agent pair` is needed. Use a fresh Group Agent deployment. Changing transport on an existing database can split sender identities and duplicate history.
+The host receiver accepts signed webhooks for **one account and one group**, or one direct chat, from stock [GOWA v9.12.3](https://github.com/aldinokemal/go-whatsapp-web-multidevice/tree/v9.12.3). The personal relay can keep using the same linked device. No QR scan or `./agent pair` is needed. Use a fresh Group Agent deployment. Changing transport on an existing database can split sender identities and duplicate history.
 
 ## Start with local intake
 

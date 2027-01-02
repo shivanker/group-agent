@@ -76,6 +76,10 @@ test('one plain group reply preserves approved links and needs no quote acknowle
   }
   assert.deepEqual(posts, [{ phone: config.groupId, message: text, reply_message_id: 'original' }]);
   assert.throws(() => gowaClient({ ...config, port: 1, groupId: config.self }));
+  // A direct chat is named by the other person's phone JID, never by a device, LID or the account.
+  assert.ok(gowaClient({ ...config, port: 1, groupId: '456@s.whatsapp.net' }));
+  for (const groupId of ['456:2@s.whatsapp.net', '456@lid', 'a456@s.whatsapp.net', '456@c.us'])
+    assert.throws(() => gowaClient({ ...config, port: 1, groupId }));
 });
 
 test('failed, redirected and ambiguous sends are never replayed', async (t) => {

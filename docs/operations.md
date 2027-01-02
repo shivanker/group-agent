@@ -35,7 +35,7 @@ These pairing instructions use the default Baileys transport. For an existing GO
 
 1. Read [security and privacy](../SECURITY.md) and the [unofficial adapter notes](../packages/baileys/README.md). Obtain the group's agreement. Use a dedicated account in a small test group without disappearing messages.
 2. Run `./agent setup` (also available as `npm run setup:live`). It creates private `.env.live`, `data/live/` and `secrets/live/` with the current user's UID and GID. Running setup again creates missing files without replacing existing values. Protect these directories and the host's disk. Do not copy the demo database into live storage.
-3. Edit `.env.live` locally. Set `GROUP_ID` to the exact numeric WhatsApp group JID, such as `123456789@g.us` or `123456-789@g.us`. Obtain it from a trusted administrator or an existing trusted integration. A display name or an invitation link is insufficient. The adapter does not enumerate other chats. A state directory is permanently scoped to one group.
+3. Edit `.env.live` locally. Set `GROUP_ID` to the exact numeric WhatsApp group JID, such as `123456789@g.us` or `123456-789@g.us`. Obtain it from a trusted administrator or an existing trusted integration. A display name or an invitation link is insufficient. The adapter does not enumerate other chats. A state directory is permanently scoped to one group. For a [direct chat](#a-direct-chat), `GROUP_ID` is the other person's JID instead.
 4. Review [model selection](models.md). Put each required API key alone on one line in the existing `secrets/live/openai` or `secrets/live/anthropic` file using a private editor. Leave unused files empty. Do not store provider credentials in environment variables or shell history. Keep the generated service and member secrets intact.
 5. Check the settings below. Keep `MODE=live`, the generated `RUN_AS` and `GATE_NETWORK=bridge`. Run `./agent doctor`. Resolve each reported issue before starting.
 
@@ -192,6 +192,24 @@ Members manage tasks in the chat: “what have you got scheduled?” and “canc
 - Runs missed while the core was stopped collapse into one late run. The adapter accepts at most 30 scheduled messages an hour.
 - `./agent jobs` counts runs under the kind `scheduled`. A failure `rpc_403` means the adapter was not restarted with the setting, and `rpc_429` means the hourly limit was reached. Runs cannot be retried by hand.
 - Set `SCHEDULES=false` and restart to stop all runs. The list is kept and resumes when the setting returns. `DIRECT_TAGS_ONLY=true` also switches scheduled tasks off.
+
+## A direct chat
+
+An instance can serve a direct chat with one person instead of a group. Set `GROUP_ID` to that person's phone JID: their number with country code and no `+`, then `@s.whatsapp.net`, such as `447700900123@s.whatsapp.net`. The setting keeps its name. Only the GOWA adapter serves a direct chat, so set `WHATSAPP_TRANSPORT=gowa`. The agent's own number cannot be the chat. `./agent doctor` reports both. Baileys refuses a direct chat at start.
+
+What changes follows from the JID alone:
+
+- Every message the person sends is answered, without a tag, and gets 👀 while the answer is written. The agent's own messages, including those sent from its phone, and forwarded messages are not answered. `DIRECT_TAGS_ONLY` still turns off background work.
+- An answer to the newest message in the chat does not quote it. When something has arrived since, it quotes the message it answers.
+- The fixed prompt, the persona and the memory prompts speak to one person instead of a group and its members. The [defaults](../src/core/memory/preferences.ts) are `directDefaults`.
+- Edits, deletions, media and voice notes work as in a group. Only the author can delete a message. Reactions and receipts are ignored in both.
+- GOWA names the chat by the person's phone JID once it knows their LID. An event that it cannot resolve from a LID is dropped.
+
+## A starting persona
+
+To give an instance its own voice from the start, put its persona in `data/<mode>/core/starting-persona.md` before the core first starts: one entry per line, at most 500 characters each and 2,500 in all. Blank lines and lines that start with `#` are skipped, and so is a leading `- `. Make it a regular file that only you can read and write (`chmod 600`), or backups refuse it. An instance without the file starts with the defaults for its kind of chat.
+
+The file only seeds. The core reads it at every start, but puts it in place only while the persona has never had an entry, so it never replaces what the chat has since changed, even after the file is edited. When a member asks for a reset, the persona goes back to what the file says then. To start an existing instance over with a new file, ask the agent to reset its persona. The core does not start while the file breaks these limits. Its generated copy in `preferences/persona.md` is for reading only.
 
 ## Private viewer access
 

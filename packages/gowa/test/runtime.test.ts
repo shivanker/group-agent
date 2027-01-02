@@ -20,7 +20,7 @@ const secret = 'a'.repeat(64);
 const trace = 'b'.repeat(32);
 const sender = '99@s.whatsapp.net';
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, chat = groupId) {
   const cleanup = new AsyncDisposableStack();
   t.after(() => cleanup.disposeAsync());
   const dataDir = await mkdtemp(join(tmpdir(), 'gowa-runtime-'));
@@ -54,6 +54,8 @@ async function setup(t: TestContext) {
   const calls: string[] = [];
   const sent: unknown[] = [];
   const reactions: unknown[] = [];
+  /** The IDs that GOWA gives the next sends. After them every send is 'sent'. */
+  const ids: string[] = [];
   let reacting = true;
   const http = cleanup.use(
     createServer(async (req, res) => {
@@ -63,7 +65,8 @@ async function setup(t: TestContext) {
         res.end(JSON.stringify({ code: 'SUCCESS', results: status }));
       } else if (req.method === 'POST' && req.url === '/send/message') {
         sent.push(await json(req));
-        res.end(JSON.stringify({ code: 'SUCCESS', results: { message_id: 'sent' } }));
+        const message_id = ids.shift() ?? 'sent';
+        res.end(JSON.stringify({ code: 'SUCCESS', results: { message_id } }));
       } else if (req.method === 'POST' && req.url?.endsWith('/reaction')) {
         reactions.push([req.url.split('/')[2], await json(req)]);
         if (reacting) res.end(JSON.stringify({ code: 'SUCCESS', results: {} }));
@@ -75,7 +78,7 @@ async function setup(t: TestContext) {
   const address = http.address();
   assert.ok(address && typeof address === 'object');
   const options = {
-    groupId,
+    groupId: chat,
     self,
     deviceId,
     port: address.port,
@@ -101,7 +104,7 @@ async function setup(t: TestContext) {
     const url = `http://127.0.0.1:${runtime.port}/gowa/webhook`;
     return async (fields: Record<string, unknown> = {}, event = 'message', key = secret) => {
       const payload = {
-        chat_id: groupId,
+        chat_id: chat,
         id: 'ONE',
         timestamp: new Date().toISOString(),
         from: sender,
@@ -142,6 +145,7 @@ async function setup(t: TestContext) {
     events,
     calls,
     sent,
+    ids,
     reactions,
     hangReactions: () => (reacting = false),
     client: adapterClient(adapter),
@@ -364,4 +368,45 @@ test('a reaction that GOWA never answers holds up neither the queue nor the repl
   assert.ok(Date.now() - began < 3000);
   assert.equal(sent.length, 1);
   assert.equal(reactions.length, 1);
+});
+
+test('in a direct chat an untagged message is answered, without a quote while it is the latest', async (t) => {
+  const { start, next, client, sent, ids, reactions } = await setup(t, sender);
+  ids.push('sent-1', 'sent-2', 'sent-3');
+  const post = await start('live');
+  const on = { phone: sender, emoji: '👀' };
+  assert.ok((await post({ mentions: [] })).ok);
+  const first = await next();
+  assert.equal(first.groupId, sender);
+  assert.ok(first.replyHandle);
+  await t.waitFor(() => assert.deepEqual(reactions, [['ONE', on]]));
+  await client.reply(first.replyHandle, 'Hi!', trace);
+  assert.deepEqual(sent, [{ phone: sender, message: 'Hi!' }]);
+  assert.equal((await next()).fromMe, true);
+
+  // A message that came in meanwhile makes the quote worth showing. A deleted one does not.
+  for (const id of ['TWO', 'THREE', 'FOUR']) assert.ok((await post({ id, mentions: [] })).ok);
+  const [two, three] = [await next(), await next(), await next()];
+  assert.ok((await post({ id: 'R', revoked_message_id: 'FOUR' }, 'message.revoked')).ok);
+  assert.equal((await next()).kind, 'delete');
+  await client.reply(two.replyHandle!, 'About two', trace);
+  await client.reply(three.replyHandle!, 'About three', trace);
+  assert.deepEqual(sent.slice(1), [
+    { phone: sender, message: 'About two', reply_message_id: 'TWO' },
+    { phone: sender, message: 'About three', reply_message_id: 'THREE' },
+  ]);
+});
+
+test('in a direct chat a revoke counts only from the author of the message', async (t) => {
+  const { start, next, client, sent } = await setup(t, sender);
+  const post = await start('live');
+  assert.ok((await post({ mentions: [] })).ok);
+  const { replyHandle } = await next();
+  const revoke = { id: 'REVOKE', revoked_message_id: 'ONE' };
+  assert.ok((await post({ ...revoke, from: self, is_from_me: true }, 'message.revoked')).ok);
+  await client.reply(replyHandle!, 'still here', trace);
+  assert.equal(sent.length, 1);
+  assert.equal((await next()).text, 'still here');
+  assert.ok((await post(revoke, 'message.revoked')).ok);
+  assert.equal((await next()).kind, 'delete');
 });

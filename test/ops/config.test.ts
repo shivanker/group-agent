@@ -149,6 +149,20 @@ test('live readiness requires a group and the keys the gate needs', { skip }, (t
     TRANSCRIPTION_MODEL: 'off',
     EMBEDDING_MODEL: 'off',
   };
+  // A direct chat is named by the person's phone JID and needs GOWA.
+  const direct = { ...live, GROUP_ID: '447700900123@s.whatsapp.net' };
+  env(direct);
+  assert.deepEqual(check(), [
+    "A direct chat in GROUP_ID needs WHATSAPP_TRANSPORT=gowa in .env.live, and must not be the agent's own number.",
+  ]);
+  env({ ...direct, WHATSAPP_TRANSPORT: 'gowa', GOWA_SELF_JID: '447700900999@s.whatsapp.net' });
+  assert.deepEqual(check(), []);
+  env({ ...direct, WHATSAPP_TRANSPORT: 'gowa', GOWA_SELF_JID: direct.GROUP_ID });
+  assert.match(check().join(), /must not be the agent's own number/);
+  for (const GROUP_ID of ['447700900123:2@s.whatsapp.net', '447700900123@lid', '+447700900123']) {
+    env({ ...live, GROUP_ID, WHATSAPP_TRANSPORT: 'gowa' });
+    assert.match(check().join(), /GROUP_ID in \.env\.live must be a numeric group JID/);
+  }
   env({ ...live, GITHUB_REPOS: 'acme/widgets, https://github.com/acme/tools' });
   assert.match(check().join(), /GITHUB_REPOS in \.env\.live must be blank or up to eight/);
   env({ ...live, GITHUB_REPOS: 'acme/widgets,acme/tools' });

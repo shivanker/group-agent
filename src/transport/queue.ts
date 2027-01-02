@@ -3,7 +3,7 @@ import { chmodSync, lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { InvalidCapability, Throttled } from '../shared/adapter.ts';
-import { eventSchema, type ChatEvent } from '../shared/event.ts';
+import { chatId, eventSchema, isDirectChat, type ChatEvent } from '../shared/event.ts';
 
 export type Incoming<Media> = {
   event: ChatEvent;
@@ -58,8 +58,9 @@ export function openState(
   subdir: 'whatsapp' | 'gowa',
 ): DatabaseSync {
   if (subdir !== 'whatsapp' && subdir !== 'gowa') throw new Error('Invalid WhatsApp storage');
-  if (!/^\d+(?:-\d+)?@g\.us$/.test(groupId) || groupId.length > 256)
-    throw new Error('Invalid WhatsApp group');
+  if (subdir === 'whatsapp' && isDirectChat(groupId))
+    throw new Error('The Baileys transport serves groups only. Use GOWA for a direct chat.');
+  if (!chatId.safeParse(groupId).success) throw new Error('Invalid WhatsApp chat');
   const dir = join(dataDir, subdir);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   secure(dir, true);
@@ -248,6 +249,14 @@ export function messages<Media>(db: DatabaseSync, groupId: string) {
         .get(digest(handle), now - replyWindowMs, now + 60_000);
       if (!row) throw new InvalidCapability('Invalid or consumed reply handle');
       return { id: String(row.id), participant: String(row.participant) };
+    },
+    /** Whether nothing that is still in the chat arrived after this message. */
+    latest(messageId: string) {
+      return !db
+        .prepare(
+          "SELECT 1 FROM current WHERE rowid>(SELECT rowid FROM current WHERE id=?) AND kind!='delete'",
+        )
+        .get(messageId);
     },
     media(handle: string): Media {
       const row = db.prepare('SELECT reference FROM current WHERE media=?').get(digest(handle));

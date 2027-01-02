@@ -21,7 +21,7 @@ async function main() {
     .object({
       MODE: z.literal('live'),
       WHATSAPP_TRANSPORT: z.literal('gowa'),
-      GROUP_ID: z.string().regex(/^\d+(?:-\d+)?@g\.us$/),
+      GROUP_ID: z.string().regex(/^(?:\d+(?:-\d+)?@g\.us|\d+@s\.whatsapp\.net)$/),
       GOWA_MODE: z.enum(['intake', 'live']),
       SCHEDULES: z.enum(['true', 'false']).default('false'),
       TOOL_PERMIT_URL: z.string().default(''),

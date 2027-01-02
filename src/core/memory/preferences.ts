@@ -1,6 +1,8 @@
+import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
+import { isDirectChat } from '../../shared/event.ts';
 import { literal, privateDir, writePrivate } from './files.ts';
 
 /**
@@ -28,9 +30,68 @@ export const defaults = {
 };
 export type List = keyof typeof defaults;
 export const lists = Object.keys(defaults) as List[];
+export type Defaults = Record<List, string[]>;
+
+/** The same for a direct chat, where the agent talks with one person. */
+export const directDefaults: Defaults = {
+  persona: [
+    'You are talking one to one with this person: a companion who is also their supporter and motivator. Be warm, upbeat and a little playful, the way a good friend texts.',
+    'Notice effort and wins, and encourage them when things are hard.',
+    'An emoji or two is welcome when it fits.',
+    'Write in the language of the message you are answering.',
+    'No preamble, and do not repeat the question.',
+    'Cite the messages that a fact from this chat rests on, up to 8 and the most relevant first. Do not list sources in the text. A plain reminder, small talk or a thank-you needs none.',
+    'Use dates, recording timestamps and page numbers when relevant.',
+    'When they only thank you or react, answer in one short line.',
+  ],
+  whatsapp: defaults.whatsapp,
+};
 
 export const maxPersona = 2500;
 export const maxPlatformWords = 200;
+const maxEntry = 500;
+
+/**
+ * An instance's starting persona, one entry per line of a text file. Blank lines and lines
+ * that start with # are skipped, and so is a leading "- " bullet.
+ */
+export function parsePersona(text: string): string[] {
+  const entries = text
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .replace(/^\s*[-*]\s+/, '')
+        .trim()
+        .replace(/\s+/gu, ' '),
+    )
+    .filter((line) => line && !line.startsWith('#'));
+  if (!entries.length || entries.some((entry) => entry.length > maxEntry))
+    throw new Error(
+      `A starting persona needs at least one line, each up to ${maxEntry} characters`,
+    );
+  if (size('persona', entries) > maxPersona)
+    throw new Error(`A starting persona holds up to ${maxPersona} characters`);
+  return entries;
+}
+
+/**
+ * What a new install starts with and a reset goes back to: the defaults for the kind of chat,
+ * with the instance's own starting persona in place of the default one if it has a file.
+ */
+export function startingPreferences(direct: boolean, persona?: string[]): Defaults {
+  const base = direct ? directDefaults : defaults;
+  return persona ? { ...base, persona } : base;
+}
+
+/** Where the operator can put an instance's starting persona, in the core's state directory. */
+export const personaFile = 'starting-persona.md';
+export function readStart(dataDir: string, chat: string): Defaults {
+  const file = join(dataDir, personaFile);
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return startingPreferences(isDirectChat(chat));
+  if (!stat.isFile() || stat.size > 64 * 1024) throw new Error('Invalid ' + personaFile);
+  return startingPreferences(isDirectChat(chat), parsePersona(readFileSync(file, 'utf8')));
+}
 
 const segments = new Intl.Segmenter(undefined, { granularity: 'word' });
 /** What counts against a list's cap: characters for the persona, words for a platform. */
@@ -60,7 +121,7 @@ export const preferenceChange = z.strictObject({
   add: z
     .string()
     .transform((text) => text.trim().replace(/\s+/gu, ' '))
-    .pipe(z.string().min(1).max(500))
+    .pipe(z.string().min(1).max(maxEntry))
     .nullish(),
   drop: z.array(z.number().int().positive()).nullish(),
   reset: z.boolean().nullish(),
@@ -68,7 +129,11 @@ export const preferenceChange = z.strictObject({
 export type PreferenceChange = z.infer<typeof preferenceChange>;
 
 /** Says in words why the changes cannot be made as a whole, or nothing when they can. */
-export function refusal(current: Preference[], changes: PreferenceChange[]): string | undefined {
+export function refusal(
+  current: Preference[],
+  changes: PreferenceChange[],
+  start: Defaults = defaults,
+): string | undefined {
   let next: { id?: number; list: List; text: string }[] = current;
   for (const { list, add, drop, reset } of changes) {
     if (reset ? add || drop?.length : !add && !drop?.length)
@@ -79,7 +144,7 @@ export function refusal(current: Preference[], changes: PreferenceChange[]): str
     if (unknown !== undefined)
       return `Nothing was saved. "${list}" has no current entry ${unknown}.`;
     next = next.filter((entry) => entry.list !== list || !(reset || drop?.includes(entry.id!)));
-    if (reset) next = [...next, ...defaults[list].map((text) => ({ list, text }))];
+    if (reset) next = [...next, ...start[list].map((text) => ({ list, text }))];
     if (add) next = [...next, { list, text: add }];
   }
   for (const list of new Set(changes.map((change) => change.list))) {
@@ -139,6 +204,7 @@ export function savePreferences(
   job: { id: number },
   changes: PreferenceChange[],
   now: number,
+  start: Defaults = defaults,
 ): void {
   if (!changes.length) return;
   const source = Number(db.prepare('SELECT source FROM jobs WHERE id=?').get(job.id)!.source);
@@ -152,15 +218,18 @@ export function savePreferences(
       ? Number(db.prepare(insert).run(list, add, source, now).lastInsertRowid)
       : null;
     end.run(now, source, added, list, JSON.stringify(old));
-    if (reset) for (const text of defaults[list]) db.prepare(insert).run(list, text, null, now);
+    if (reset) for (const text of start[list]) db.prepare(insert).run(list, text, null, now);
   }
 }
 
-/** Gives each list that never had an entry its defaults. A list that members emptied stays so. */
-export function seedPreferences(db: DatabaseSync, now: number): void {
+/**
+ * Gives each list that never had an entry its starting entries. A list that members changed or
+ * emptied stays so, whatever the start is now.
+ */
+export function seedPreferences(db: DatabaseSync, now: number, start: Defaults = defaults): void {
   for (const list of lists) {
     if (db.prepare('SELECT 1 FROM preferences WHERE list=? LIMIT 1').get(list)) continue;
-    for (const text of defaults[list]) db.prepare(insert).run(list, text, null, now);
+    for (const text of start[list]) db.prepare(insert).run(list, text, null, now);
   }
 }
 

@@ -72,7 +72,7 @@ test('account state is private, exclusive and bound to one group', async (t) => 
   db.close();
   assert.ok(!readFileSync(file).includes('SECRET'));
   assert.throws(() => openState(dir, '999@g.us'), /different group/);
-  assert.throws(() => openState(dir, '123@s.whatsapp.net'), /Invalid/);
+  assert.throws(() => openState(dir, '123@s.whatsapp.net'), /groups only/);
   const again = openState(dir, group);
   const restored = authentication(again, group).auth;
   assert.deepEqual(restored.creds.me, me);

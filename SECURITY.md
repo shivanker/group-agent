@@ -1,6 +1,6 @@
 # Security and privacy
 
-Treat this as a private, single-group service. Tell group members what it stores and which providers can receive their messages and files. Obtain their agreement before pairing or importing history. Use a dedicated test account first. The selected adapter and its WhatsApp client must be trusted with the entire linked account.
+Treat this as a private, single-group service. It can serve a direct chat with one person instead, where every message that person sends goes to the smart model, because each one is answered. Tell group members, or that person, what it stores and which providers can receive their messages and files. Obtain their agreement before pairing or importing history. Use a dedicated test account first. The selected adapter and its WhatsApp client must be trusted with the entire linked account.
 
 ## Who can connect to what
 
@@ -8,7 +8,7 @@ Treat this as a private, single-group service. Tell group members what it stores
 
 The [local HTTP layer](src/shared/rpc.ts) uses separate socket directories, per-route bearer secrets, body limits and a lifetime lock per listener. The bind mounts are part of the security boundary. Do not give these containers the Docker socket, host networking or a mount of the whole project. Within Compose, only the live gate has outbound internet access. The viewer has its own bridge and an additional Linux seccomp filter on its entrypoint that prevents it from initiating connections.
 
-The optional [GOWA host adapter](packages/gowa/README.md) uses the same core and gate Unix sockets. Its systemd user unit limits home directory access with `ProtectHome=tmpfs` and specific bind mounts. It does not isolate the network. The adapter shares REST credentials and a webhook signing secret with GOWA v9.12.3. It verifies signed webhooks over loopback and filters events to one group. **The gate neither controls nor audits GOWA’s own network traffic.**
+The optional [GOWA host adapter](packages/gowa/README.md) uses the same core and gate Unix sockets. Its systemd user unit limits home directory access with `ProtectHome=tmpfs` and specific bind mounts. It does not isolate the network. The adapter shares REST credentials and a webhook signing secret with GOWA v9.12.3. It verifies signed webhooks over loopback and filters events to one group or one direct chat. **The gate neither controls nor audits GOWA’s own network traffic.**
 
 | Caller                      | Allowed operations                                                                                                                                                                                               |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -28,6 +28,7 @@ The [model loop](src/core/answer.ts) can search group memory, read a period of i
 - **An entry survives the deletion of the message that asked for it, unlike a fact.** Deleting or editing that message removes notes and page facts, but not the persona or preference entry it led to. Behavior changes only when a member asks. To remove an entry, ask the agent to drop it or to reset the list.
 - An entry is one line of up to 500 characters. One that an update made from an old saved instruction can be longer, and goes straight to the history if the persona has no room for it. The persona holds 2,500 characters and the WhatsApp list 200 words. A change that goes over is refused as a whole. Links in an entry are masked. The fixed prompt says that entries shape how the agent talks and never its rules, but that too is only a prompt. An entry cannot add an action, a permission or a destination.
 - Nothing is erased. A replaced or removed entry stays in the database as history, with the message that asked for it and the one that ended it, and members can read it by asking. Review `preferences/` for both.
+- The operator can give an instance its [starting persona](docs/operations.md#a-starting-persona) in a file. It is part of the system prompt like any entry, so only the operator should be able to write it.
 
 **Scheduled tasks** are the only way the agent speaks without a fresh tag or reply, besides the outcome of an [API request](#api-requests-through-tool-permit) that had to wait. They stay off until `SCHEDULES=true`, which the core and the adapter each read. Without it the adapter has no route for such a message. With it:
 

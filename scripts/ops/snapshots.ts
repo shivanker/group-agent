@@ -138,7 +138,8 @@ function checkGroup(root: string, group: string | undefined, readOnly: boolean) 
   const mismatch = new OperatorError(
     'Cannot verify the stored group. Check GROUP_ID and the private databases, or use a fresh checkout.',
   );
-  if (!group || group.length > 256 || !/^\d+(?:-\d+)?@g\.us$/.test(group)) throw mismatch;
+  if (!group || group.length > 256 || !/^(?:\d+(?:-\d+)?@g\.us|\d+@s\.whatsapp\.net)$/.test(group))
+    throw mismatch;
   const bindings = [
     ['core/memory.sqlite', 'SELECT group_id AS value FROM config', group],
     [
