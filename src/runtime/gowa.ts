@@ -36,6 +36,11 @@ async function main() {
       GOWA_WEBHOOK_PORT: port,
     })
     .parse(parseEnv(readFileSync('.env.live', 'utf8')));
+  // In a direct chat the person's deletions can name the chat by the account's LID.
+  if (env.GROUP_ID.endsWith('@s.whatsapp.net') && !env.GOWA_SELF_LID) {
+    console.error('A direct chat needs GOWA_SELF_LID in .env.live.');
+    process.exit(1);
+  }
   const root = join(homedir(), 'whatsapp');
   const { APP_BASIC_AUTH: auth, WHATSAPP_WEBHOOK_SECRET: secret } = parseEnv(
     readFileSync(join(root, 'gowa.env'), 'utf8'),

@@ -53,15 +53,15 @@ export const eventSchema = z.strictObject({
 export type Attachment = z.infer<typeof attachmentSchema>;
 export type ChatEvent = z.infer<typeof eventSchema>;
 
-// In a direct chat every message of the other person is meant for the agent, tag or not.
-// A forwarded one is someone else's words there too.
+// In a direct chat every message of the other person is meant for the agent, tag or not, and
+// so is one they forward to it. In a group a forwarded tag was someone else's.
 export function isDirectTag(event: ChatEvent): boolean {
   return (
     event.kind === 'message' &&
     event.origin === 'live' &&
     !event.fromMe &&
-    !event.forwarded &&
-    ((event.mentionsSelf && event.mentions.length > 0) || isDirectChat(event.groupId))
+    (isDirectChat(event.groupId) ||
+      (!event.forwarded && event.mentionsSelf && event.mentions.length > 0))
   );
 }
 

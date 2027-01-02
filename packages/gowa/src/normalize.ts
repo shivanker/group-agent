@@ -150,6 +150,9 @@ export function normalize(
     !!value && (value === self || (value.endsWith('@lid') && value === lid));
   const fromMe =
     mine(senderId) || mine(alternate) || (localDelete ? p.was_from_me : p.is_from_me) === true;
+  // WhatsApp can put a bot's message in a direct chat. Only the person's LID stays unknown.
+  if (direct && !fromMe && !localDelete && senderId !== groupId && !senderId.endsWith('@lid'))
+    return;
 
   const body = kind === 'message' ? content(p) : undefined;
   const text = body?.text ?? (kind === 'edit' && typeof p.body === 'string' ? p.body : '');

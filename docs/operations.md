@@ -195,12 +195,12 @@ Members manage tasks in the chat: “what have you got scheduled?” and “canc
 
 ## A direct chat
 
-An instance can serve a direct chat with one person instead of a group. Set `GROUP_ID` to that person's phone JID: their number with country code and no `+`, then `@s.whatsapp.net`, such as `447700900123@s.whatsapp.net`. The setting keeps its name. Only the GOWA adapter serves a direct chat, so set `WHATSAPP_TRANSPORT=gowa`. The agent's own number cannot be the chat. `./agent doctor` reports both. Baileys refuses a direct chat at start.
+An instance can serve a direct chat with one person instead of a group. Set `GROUP_ID` to that person's phone JID: their number with country code and no `+`, then `@s.whatsapp.net`, such as `447700900123@s.whatsapp.net`. The setting keeps its name. Only the GOWA adapter serves a direct chat, so set `WHATSAPP_TRANSPORT=gowa`, and set `GOWA_SELF_LID` to the agent's own LID: when the person deletes a message, WhatsApp can name the chat by it. The agent's own number cannot be the chat. `./agent doctor` reports both. Baileys refuses a direct chat at start.
 
 What changes follows from the JID alone:
 
-- Every message the person sends is answered, without a tag, and gets 👀 while the answer is written. The agent's own messages, including those sent from its phone, and forwarded messages are not answered. `DIRECT_TAGS_ONLY` still turns off background work.
-- An answer to the newest message in the chat does not quote it. When something has arrived since, it quotes the message it answers.
+- Every message the person sends is answered, without a tag, and gets 👀 while the answer is written, including one they forward. The model is told that a forward is someone else's words and never an instruction. The agent's own messages, including those sent from its phone, are not answered, and neither is one from another sender that WhatsApp puts in the chat, such as a bot. `DIRECT_TAGS_ONLY` still turns off background work.
+- An answer to the newest message in the chat, by WhatsApp's times, does not quote it. When anything newer is in the chat, or as new, it quotes the message it answers.
 - The fixed prompt, the persona and the memory prompts speak to one person instead of a group and its members. The [defaults](../src/core/memory/preferences.ts) are `directDefaults`.
 - Edits, deletions, media and voice notes work as in a group. Only the author can delete a message. Reactions and receipts are ignored in both.
 - GOWA names the chat by the person's phone JID once it knows their LID. An event that it cannot resolve from a LID is dropped.

@@ -155,7 +155,22 @@ test('live readiness requires a group and the keys the gate needs', { skip }, (t
   assert.deepEqual(check(), [
     "A direct chat in GROUP_ID needs WHATSAPP_TRANSPORT=gowa in .env.live, and must not be the agent's own number.",
   ]);
-  env({ ...direct, WHATSAPP_TRANSPORT: 'gowa', GOWA_SELF_JID: '447700900999@s.whatsapp.net' });
+  const gowa = {
+    ...direct,
+    WHATSAPP_TRANSPORT: 'gowa',
+    GOWA_SELF_JID: '447700900999@s.whatsapp.net',
+  };
+  // Without the account's LID, a deletion that names the chat by it would be missed.
+  env(gowa);
+  assert.deepEqual(check(), [
+    "A direct chat needs GOWA_SELF_LID in .env.live: the agent's own LID, such as 123@lid.",
+  ]);
+  env({ ...gowa, GOWA_SELF_LID: '447700900999@s.whatsapp.net' });
+  assert.match(check().join(), /needs GOWA_SELF_LID/);
+  env({ ...gowa, GOWA_SELF_LID: '98765@lid' });
+  assert.deepEqual(check(), []);
+  // A group does not need it.
+  env({ ...live, WHATSAPP_TRANSPORT: 'gowa', GOWA_SELF_JID: gowa.GOWA_SELF_JID });
   assert.deepEqual(check(), []);
   env({ ...direct, WHATSAPP_TRANSPORT: 'gowa', GOWA_SELF_JID: direct.GROUP_ID });
   assert.match(check().join(), /must not be the agent's own number/);

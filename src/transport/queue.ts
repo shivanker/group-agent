@@ -250,13 +250,16 @@ export function messages<Media>(db: DatabaseSync, groupId: string) {
       if (!row) throw new InvalidCapability('Invalid or consumed reply handle');
       return { id: String(row.id), participant: String(row.participant) };
     },
-    /** Whether nothing that is still in the chat arrived after this message. */
+    /**
+     * Whether nothing that is still in the chat is as new as this message, by WhatsApp's times.
+     * An edited message counts from the time of its edit, so it may count as newer.
+     */
     latest(messageId: string) {
+      const own = db.prepare('SELECT timestamp FROM current WHERE id=?').get(messageId);
+      if (typeof own?.timestamp !== 'number') return false;
       return !db
-        .prepare(
-          "SELECT 1 FROM current WHERE rowid>(SELECT rowid FROM current WHERE id=?) AND kind!='delete'",
-        )
-        .get(messageId);
+        .prepare("SELECT 1 FROM current WHERE id!=? AND kind!='delete' AND timestamp>=?")
+        .get(messageId, own.timestamp);
     },
     media(handle: string): Media {
       const row = db.prepare('SELECT reference FROM current WHERE media=?').get(digest(handle));

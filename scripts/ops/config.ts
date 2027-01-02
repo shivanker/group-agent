@@ -127,6 +127,9 @@ export function readiness(mode: Mode, config: Record<string, string>): string[] 
       add(
         `A direct chat in GROUP_ID needs WHATSAPP_TRANSPORT=gowa in ${file}, and must not be the agent's own number.`,
       );
+    // The person can name the chat by the account's LID when they delete a message.
+    else if (direct && !/^\d+@lid$/.test(config.GOWA_SELF_LID ?? ''))
+      add(`A direct chat needs GOWA_SELF_LID in ${file}: the agent's own LID, such as 123@lid.`);
   }
   for (const key of [
     'DIRECT_TAGS_ONLY',

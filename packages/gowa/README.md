@@ -13,7 +13,7 @@ npm ci --ignore-scripts
 install -d -m 700 data/live/adapter/gowa
 ```
 
-Keep the generated `MODE=live` and service secrets. Set the following in the private `.env.live`, replacing all example IDs. Use the bare account number JID without a device suffix. The optional linked identity (LID) is needed to recognize LID-only mentions. The device ID is the GOWA session name.
+Keep the generated `MODE=live` and service secrets. Set the following in the private `.env.live`, replacing all example IDs. Use the bare account number JID without a device suffix. The optional linked identity (LID) is needed to recognize LID-only mentions. A direct chat requires it, because the person's deletions can name the chat by it. The device ID is the GOWA session name.
 
 ```dotenv
 WHATSAPP_TRANSPORT=gowa

@@ -259,7 +259,7 @@ test('a direct chat is accepted by its phone JID and every message of the person
   assert.ok(voice.event.replyHandle);
 });
 
-test("in a direct chat the agent's own and forwarded messages get no handle", () => {
+test("in a direct chat the agent's own messages get no handle, and a forward does", () => {
   for (const fields of [
     { is_from_me: true, from: scope.self },
     { is_from_me: true, from: '77@lid' },
@@ -269,11 +269,35 @@ test("in a direct chat the agent's own and forwarded messages get no handle", ()
     assert.equal(event.fromMe, true);
     assert.equal(event.replyHandle, undefined);
   }
-  for (const fields of [{ forwarded: true }, { forwarding_score: 2 }, { is_from_me: undefined }])
-    assert.equal(direct(fields)!.event.replyHandle, undefined);
+  assert.equal(direct({ is_from_me: undefined })!.event.replyHandle, undefined);
+  for (const fields of [{ forwarded: true }, { forwarding_score: 2 }]) {
+    const { event } = direct(fields)!;
+    assert.ok(event.forwarded);
+    assert.ok(event.replyHandle);
+  }
+  // In a group a forwarded tag still is not one.
+  const tag = { mentions: [scope.self], forwarded: true };
+  assert.equal(project(tag)!.event.replyHandle, undefined);
   // Reactions and receipts are ignored, as in a group.
   for (const event of ['message.reaction', 'message.ack'])
     assert.equal(direct({ reaction: '👍', reacted_message_id: 'ONE' }, event), undefined);
+});
+
+test('in a direct chat another sender is ignored, but an unresolved LID is kept', () => {
+  // Such as a bot that WhatsApp puts in the chat, by number or by another kind of JID.
+  for (const from of ['66@s.whatsapp.net', '66:2@s.whatsapp.net', '66@bot', '66@g.us'])
+    for (const event of ['message', 'message.edited', 'message.revoked'])
+      assert.equal(
+        direct({ from, original_message_id: 'ONE', revoked_message_id: 'ONE' }, event),
+        undefined,
+      );
+  const unresolved = direct({ from: '88@lid' })!;
+  assert.equal(unresolved.event.senderId, '88@lid');
+  assert.ok(unresolved.event.replyHandle);
+  assert.equal(direct({ from: '55:4@s.whatsapp.net' })!.event.senderId, peer);
+  assert.ok(direct({ from: scope.self, is_from_me: true })!.event.fromMe);
+  // A group keeps every member.
+  assert.ok(project({ from: '66@s.whatsapp.net' }));
 });
 
 test('edits and revokes in a direct chat name their author, as the sender sees the chat', () => {

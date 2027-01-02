@@ -54,8 +54,6 @@ async function setup(t: TestContext, chat = groupId) {
   const calls: string[] = [];
   const sent: unknown[] = [];
   const reactions: unknown[] = [];
-  /** The IDs that GOWA gives the next sends. After them every send is 'sent'. */
-  const ids: string[] = [];
   let reacting = true;
   const http = cleanup.use(
     createServer(async (req, res) => {
@@ -65,8 +63,7 @@ async function setup(t: TestContext, chat = groupId) {
         res.end(JSON.stringify({ code: 'SUCCESS', results: status }));
       } else if (req.method === 'POST' && req.url === '/send/message') {
         sent.push(await json(req));
-        const message_id = ids.shift() ?? 'sent';
-        res.end(JSON.stringify({ code: 'SUCCESS', results: { message_id } }));
+        res.end(JSON.stringify({ code: 'SUCCESS', results: { message_id: 'sent' } }));
       } else if (req.method === 'POST' && req.url?.endsWith('/reaction')) {
         reactions.push([req.url.split('/')[2], await json(req)]);
         if (reacting) res.end(JSON.stringify({ code: 'SUCCESS', results: {} }));
@@ -145,7 +142,6 @@ async function setup(t: TestContext, chat = groupId) {
     events,
     calls,
     sent,
-    ids,
     reactions,
     hangReactions: () => (reacting = false),
     client: adapterClient(adapter),
@@ -371,29 +367,36 @@ test('a reaction that GOWA never answers holds up neither the queue nor the repl
 });
 
 test('in a direct chat an untagged message is answered, without a quote while it is the latest', async (t) => {
-  const { start, next, client, sent, ids, reactions } = await setup(t, sender);
-  ids.push('sent-1', 'sent-2', 'sent-3');
+  const { start, next, client, sent, reactions } = await setup(t, sender);
   const post = await start('live');
-  const on = { phone: sender, emoji: '👀' };
-  assert.ok((await post({ mentions: [] })).ok);
+  const at = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOString();
+  assert.ok((await post({ mentions: [], timestamp: at(-50) })).ok);
   const first = await next();
   assert.equal(first.groupId, sender);
   assert.ok(first.replyHandle);
-  await t.waitFor(() => assert.deepEqual(reactions, [['ONE', on]]));
+  await t.waitFor(() => assert.deepEqual(reactions, [['ONE', { phone: sender, emoji: '👀' }]]));
+  // A newer message that was deleted does not make the quote worth showing.
+  assert.ok((await post({ id: 'TWO', mentions: [], timestamp: at(-40) })).ok);
+  assert.ok((await next()).replyHandle);
+  assert.ok((await post({ id: 'R', revoked_message_id: 'TWO' }, 'message.revoked')).ok);
+  assert.equal((await next()).kind, 'delete');
   await client.reply(first.replyHandle, 'Hi!', trace);
   assert.deepEqual(sent, [{ phone: sender, message: 'Hi!' }]);
-  assert.equal((await next()).fromMe, true);
+});
 
-  // A message that came in meanwhile makes the quote worth showing. A deleted one does not.
-  for (const id of ['TWO', 'THREE', 'FOUR']) assert.ok((await post({ id, mentions: [] })).ok);
-  const [two, three] = [await next(), await next(), await next()];
-  assert.ok((await post({ id: 'R', revoked_message_id: 'FOUR' }, 'message.revoked')).ok);
-  assert.equal((await next()).kind, 'delete');
-  await client.reply(two.replyHandle!, 'About two', trace);
-  await client.reply(three.replyHandle!, 'About three', trace);
-  assert.deepEqual(sent.slice(1), [
-    { phone: sender, message: 'About two', reply_message_id: 'TWO' },
-    { phone: sender, message: 'About three', reply_message_id: 'THREE' },
+test('in a direct chat the newest message is the one sent last, not the one that arrived last', async (t) => {
+  const { start, next, client, sent } = await setup(t, sender);
+  const post = await start('live');
+  const at = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOString();
+  // GOWA downloads a voice note first, so the text sent after it can arrive before it.
+  assert.ok((await post({ id: 'TEXT', mentions: [], timestamp: at(-20) })).ok);
+  assert.ok((await post({ id: 'VOICE', mentions: [], timestamp: at(-30) })).ok);
+  await next();
+  const voice = await next();
+  assert.equal(voice.messageId, 'VOICE');
+  await client.reply(voice.replyHandle!, 'About the voice note', trace);
+  assert.deepEqual(sent, [
+    { phone: sender, message: 'About the voice note', reply_message_id: 'VOICE' },
   ]);
 });
 
