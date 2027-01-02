@@ -1,7 +1,7 @@
 import { chmodSync, lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { adoptInstructions, seedPreferences } from './preferences.ts';
+import { adoptInstructions, seedPreferences, type Defaults } from './preferences.ts';
 
 export function transaction<T>(db: DatabaseSync, operation: () => T): T {
   db.exec('BEGIN IMMEDIATE');
@@ -31,15 +31,18 @@ export type Options = {
   schedules?: boolean;
 };
 
-export function openStore({
-  dataDir,
-  groupId,
-  directTagsOnly,
-  embeddings,
-  fetchImportedLinks,
-  pages = true,
-  schedules,
-}: Options): DatabaseSync {
+export function openStore(
+  {
+    dataDir,
+    groupId,
+    directTagsOnly,
+    embeddings,
+    fetchImportedLinks,
+    pages = true,
+    schedules,
+  }: Options,
+  start?: Defaults,
+): DatabaseSync {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const file = join(dataDir, 'memory.sqlite');
   // Never open/close an existing SQLite file outside SQLite. Closing even
@@ -228,7 +231,7 @@ export function openStore({
           .some((row) => row.name === 'state')
       )
         db.exec("ALTER TABLE notes ADD COLUMN state TEXT NOT NULL DEFAULT 'old'");
-      seedPreferences(db, Date.now());
+      seedPreferences(db, Date.now(), start);
       adoptInstructions(db);
       // A switch to direct tags must not resume earlier background work.
       if (directTagsOnly)

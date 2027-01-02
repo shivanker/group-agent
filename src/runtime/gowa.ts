@@ -33,7 +33,7 @@ export function settings(instance: string) {
     .object({
       MODE: z.literal('live'),
       WHATSAPP_TRANSPORT: z.literal('gowa'),
-      GROUP_ID: z.string().regex(/^\d+(?:-\d+)?@g\.us$/),
+      GROUP_ID: z.string().regex(/^(?:\d+(?:-\d+)?@g\.us|\d+@s\.whatsapp\.net)$/),
       GOWA_MODE: z.enum(['intake', 'live']),
       SCHEDULES: z.enum(['true', 'false']).default('false'),
       TOOL_PERMIT_URL: z.string().default(''),
@@ -49,6 +49,11 @@ export function settings(instance: string) {
       GOWA_ENV_FILE: z.string().default(''),
     })
     .parse(parseEnv(readFileSync('.env.' + instance, 'utf8')));
+  // In a direct chat the person's deletions can name the chat by the account's LID.
+  if (env.GROUP_ID.endsWith('@s.whatsapp.net') && !env.GOWA_SELF_LID) {
+    console.error('A direct chat needs GOWA_SELF_LID in .env.' + instance + '.');
+    process.exit(1);
+  }
   const { APP_BASIC_AUTH: auth, WHATSAPP_WEBHOOK_SECRET: secret } = parseEnv(
     readFileSync(gowaEnvFile(env.GOWA_ENV_FILE), 'utf8'),
   );

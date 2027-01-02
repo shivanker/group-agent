@@ -226,3 +226,113 @@ test('unsupported or unbound media can contribute a caption but no attachment', 
   assert.deepEqual(event.attachments, []);
   assert.equal(media, undefined);
 });
+
+// A direct chat with one person, whose phone JID names the chat.
+const peer = '55@s.whatsapp.net';
+const dm = { ...scope, groupId: peer };
+const direct = (fields: Record<string, unknown>, event = 'message') =>
+  normalize({ ...hook, event, payload: { ...message, chat_id: peer, from: peer, ...fields } }, dm);
+
+test('a direct chat is accepted by its phone JID and every message of the person is addressed', () => {
+  const { event } = direct({})!;
+  assert.equal(event.groupId, peer);
+  assert.deepEqual(event.mentions, []);
+  assert.ok(event.replyHandle);
+  // A group message with no tag still is not, and a group instance ignores the direct chat.
+  assert.equal(project({})!.event.replyHandle, undefined);
+  assert.equal(normalize({ ...hook, payload: { ...message, chat_id: peer } }, scope), undefined);
+  assert.equal(direct({ chat_id: scope.groupId }), undefined);
+  assert.equal(direct({ chat_id: '66@s.whatsapp.net' }), undefined);
+  for (const groupId of [scope.self, '55:3@s.whatsapp.net', '55@lid', 'x55@s.whatsapp.net', ''])
+    assert.equal(
+      normalize({ ...hook, payload: { ...message, chat_id: groupId } }, { ...dm, groupId }),
+      undefined,
+    );
+  // A reply to an older message and a voice note are addressed too.
+  assert.ok(direct({ replied_to_id: 'OLDER' })!.event.replyHandle);
+  const voice = direct({
+    body: undefined,
+    audio: path,
+    media_info: { ...media_info, mime_type: 'audio/ogg; codecs=opus', ptt: true },
+  })!;
+  assert.equal(voice.event.attachments[0]?.kind, 'audio');
+  assert.ok(voice.event.replyHandle);
+});
+
+test("in a direct chat the agent's own messages get no handle, and a forward does", () => {
+  for (const fields of [
+    { is_from_me: true, from: scope.self },
+    { is_from_me: true, from: '77@lid' },
+    { from_lid: scope.lid, from: peer },
+  ]) {
+    const { event } = direct(fields)!;
+    assert.equal(event.fromMe, true);
+    assert.equal(event.replyHandle, undefined);
+  }
+  assert.equal(direct({ is_from_me: undefined })!.event.replyHandle, undefined);
+  for (const fields of [{ forwarded: true }, { forwarding_score: 2 }]) {
+    const { event } = direct(fields)!;
+    assert.ok(event.forwarded);
+    assert.ok(event.replyHandle);
+  }
+  // In a group a forwarded tag still is not one.
+  const tag = { mentions: [scope.self], forwarded: true };
+  assert.equal(project(tag)!.event.replyHandle, undefined);
+  // Reactions and receipts are ignored, as in a group.
+  for (const event of ['message.reaction', 'message.ack'])
+    assert.equal(direct({ reaction: '👍', reacted_message_id: 'ONE' }, event), undefined);
+});
+
+test('in a direct chat another sender is ignored, but an unresolved LID is kept', () => {
+  // Such as a bot that WhatsApp puts in the chat, by number or by another kind of JID.
+  for (const from of ['66@s.whatsapp.net', '66:2@s.whatsapp.net', '66@bot', '66@g.us'])
+    for (const event of ['message', 'message.edited', 'message.revoked'])
+      assert.equal(
+        direct({ from, original_message_id: 'ONE', revoked_message_id: 'ONE' }, event),
+        undefined,
+      );
+  const unresolved = direct({ from: '88@lid' })!;
+  assert.equal(unresolved.event.senderId, '88@lid');
+  assert.ok(unresolved.event.replyHandle);
+  assert.equal(direct({ from: '55:4@s.whatsapp.net' })!.event.senderId, peer);
+  assert.ok(direct({ from: scope.self, is_from_me: true })!.event.fromMe);
+  // A group keeps every member.
+  assert.ok(project({ from: '66@s.whatsapp.net' }));
+});
+
+test('edits and revokes in a direct chat name their author, as the sender sees the chat', () => {
+  const edit = direct(
+    { id: 'EDIT', original_message_id: 'ONE', body: 'changed' },
+    'message.edited',
+  )!;
+  assert.equal(edit.event.kind, 'edit');
+  assert.equal(edit.event.replyHandle, undefined);
+  assert.equal(edit.targetAuthor, peer);
+  const revoke = { id: 'REVOKE', revoked_message_id: 'ONE', chat_lid: '88@lid' };
+  for (const revoked_chat of [undefined, peer, '88@lid', scope.self, scope.lid]) {
+    const revoked = direct({ ...revoke, revoked_chat }, 'message.revoked')!;
+    assert.equal(revoked.event.kind, 'delete');
+    assert.equal(revoked.event.messageId, 'ONE');
+    assert.equal(revoked.targetAuthor, peer);
+  }
+  for (const revoked_chat of ['66@s.whatsapp.net', '99@lid', scope.groupId])
+    assert.equal(direct({ ...revoke, revoked_chat }, 'message.revoked'), undefined);
+  const own = direct({ ...revoke, from: scope.self, is_from_me: true }, 'message.revoked')!;
+  assert.equal(own.event.fromMe, true);
+  assert.equal(own.targetAuthor, scope.self);
+  const local = normalize(
+    {
+      ...hook,
+      event: 'message.deleted',
+      payload: { chat_id: peer, deleted_message_id: 'ONE', timestamp: message.timestamp, from: '' },
+    },
+    dm,
+  )!;
+  assert.equal(local.event.kind, 'delete');
+  assert.equal(local.targetAuthor, undefined);
+  // A group revoke still has no author, so that an admin's removal counts.
+  assert.equal(
+    project({ ...revoke, revoked_chat: scope.groupId }, 'message.revoked')!.targetAuthor,
+    undefined,
+  );
+});

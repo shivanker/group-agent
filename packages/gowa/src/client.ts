@@ -5,6 +5,7 @@ import { request } from 'node:http';
 import { join, resolve } from 'node:path';
 import { TooLarge } from '../../../src/shared/adapter.ts';
 import { readBytes } from '../../../src/shared/rpc.ts';
+import { chatId } from '../../../src/shared/event.ts';
 import { user } from '../../../src/transport/queue.ts';
 import type { MediaRef } from './normalize.ts';
 
@@ -17,7 +18,7 @@ export function gowaClient(options: {
 }) {
   const { port, deviceId, auth, groupId } = options;
   const self = user(options.self);
-  if (!/^\d+(?:-\d+)?@g\.us$/.test(groupId) || !deviceId.trim())
+  if (!chatId.safeParse(groupId).success || groupId === self || !deviceId.trim())
     throw new Error('Invalid GOWA destination or device');
 
   function call(
@@ -75,7 +76,10 @@ export function gowaClient(options: {
         return false;
       }
     },
-    /** Returns the ID of the message that GOWA sent. Only a planned message quotes nothing. */
+    /**
+     * Returns the ID of the message that GOWA sent. A planned message, and in a direct chat an
+     * answer to the latest message, quote nothing.
+     */
     async send(messageId: string | undefined, text: string): Promise<string> {
       // GOWA parses @digits even inside URLs and even with an empty mentions list.
       if (messageId === '' || /@\d/.test(text)) throw new Error('Unsafe GOWA reply');

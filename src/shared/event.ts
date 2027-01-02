@@ -16,8 +16,20 @@ export const attachmentSchema = z.strictObject({
     .regex(/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/),
 });
 
+/** A group's JID, the chat that an instance serves by default. */
+export const groupChat = /^\d+(?:-\d+)?@g\.us$/;
+/** A direct chat, named by the other person's phone JID. */
+export const directChat = /^\d+@s\.whatsapp\.net$/;
+/** What an instance's chat can be. The setting keeps its name, GROUP_ID, for both. */
+export const chatId = z
+  .string()
+  .max(256)
+  .refine((chat) => groupChat.test(chat) || directChat.test(chat));
+export const isDirectChat = (chat: string) => directChat.test(chat);
+
 export const eventSchema = z.strictObject({
   eventId: id,
+  /** The chat, which is a group or, for a direct chat, the other person. */
   groupId: id,
   messageId: id,
   senderId: id,
@@ -41,14 +53,15 @@ export const eventSchema = z.strictObject({
 export type Attachment = z.infer<typeof attachmentSchema>;
 export type ChatEvent = z.infer<typeof eventSchema>;
 
+// In a direct chat every message of the other person is meant for the agent, tag or not, and
+// so is one they forward to it. In a group a forwarded tag was someone else's.
 export function isDirectTag(event: ChatEvent): boolean {
   return (
     event.kind === 'message' &&
     event.origin === 'live' &&
     !event.fromMe &&
-    !event.forwarded &&
-    event.mentionsSelf &&
-    event.mentions.length > 0
+    (isDirectChat(event.groupId) ||
+      (!event.forwarded && event.mentionsSelf && event.mentions.length > 0))
   );
 }
 

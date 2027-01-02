@@ -23,7 +23,13 @@ import {
 import { fileNotes, projectNotes, saveNotes, type Note } from './notes.ts';
 import { buildPages, jobSummary, retryFailed, type RetryRequest } from './operator.ts';
 import { forgetClaims, indexPath, projectPages, savePage, type Page } from './pages.ts';
-import { projectPreferences, savePreferences, type PreferenceChange } from './preferences.ts';
+import {
+  projectPreferences,
+  readStart,
+  savePreferences,
+  type Defaults,
+  type PreferenceChange,
+} from './preferences.ts';
 import { MemoryReader, type Passage } from './reader.ts';
 import {
   queueDue,
@@ -86,14 +92,18 @@ function normalize(text: string) {
 export class Memory extends MemoryReader {
   readonly #db: DatabaseSync;
   readonly #options: Options;
+  /** What the preferences start from and a reset puts back, for this instance's chat. */
+  readonly start: Defaults;
   #refreshNotes = false;
   #unanswered: string[] = [];
 
   constructor(options: Options) {
     id.parse(options.groupId);
-    const db = openStore(options);
+    const start = readStart(options.dataDir, options.groupId);
+    const db = openStore(options, start);
     super(db, options.embeddings ? (options.embeddingModel ?? 'default') : undefined);
     this.#db = db;
+    this.start = start;
     this.#options = { ...options };
     try {
       projectNotes(this.#db, options.dataDir);
@@ -496,7 +506,7 @@ export class Memory extends MemoryReader {
       if (!this.current(job)) return;
       db.prepare("UPDATE jobs SET status='done',reason=NULL WHERE id=?").run(job.id);
       saveSchedules(db, job, changes);
-      savePreferences(db, job, changes.preferences ?? [], Date.now());
+      savePreferences(db, job, changes.preferences ?? [], Date.now(), this.start);
       dropCalls(db, job);
     });
     if (changes.preferences?.length) projectPreferences(db, this.#options.dataDir);

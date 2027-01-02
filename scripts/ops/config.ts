@@ -128,14 +128,23 @@ export function readiness(instance: string, config: Record<string, string>): str
 
   if (mode === 'live') {
     const group = config.GROUP_ID ?? '';
+    // A direct chat is named by the other person's phone JID, and only GOWA serves one.
+    const direct = /^\d+@s\.whatsapp\.net$/.test(group);
     if (!group)
       add(
         `Set GROUP_ID in ${file} to the exact numeric WhatsApp group JID, such as 123456789@g.us.`,
       );
-    else if (group.length > 256 || !/^\d+(?:-\d+)?@g\.us$/.test(group))
+    else if (group.length > 256 || !(direct || /^\d+(?:-\d+)?@g\.us$/.test(group)))
       add(
-        `GROUP_ID in ${file} must be a numeric group JID such as 123456789@g.us or 123-456@g.us.`,
+        `GROUP_ID in ${file} must be a numeric group JID such as 123456789@g.us or 123-456@g.us, or for a direct chat the person's JID such as 447700900123@s.whatsapp.net.`,
       );
+    else if (direct && (get('WHATSAPP_TRANSPORT') !== 'gowa' || group === config.GOWA_SELF_JID))
+      add(
+        `A direct chat in GROUP_ID needs WHATSAPP_TRANSPORT=gowa in ${file}, and must not be the agent's own number.`,
+      );
+    // The person can name the chat by the account's LID when they delete a message.
+    else if (direct && !/^\d+@lid$/.test(config.GOWA_SELF_LID ?? ''))
+      add(`A direct chat needs GOWA_SELF_LID in ${file}: the agent's own LID, such as 123@lid.`);
   }
   for (const key of [
     'DIRECT_TAGS_ONLY',

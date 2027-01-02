@@ -20,7 +20,7 @@ const secret = 'a'.repeat(64);
 const trace = 'b'.repeat(32);
 const sender = '99@s.whatsapp.net';
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, chat = groupId) {
   const cleanup = new AsyncDisposableStack();
   t.after(() => cleanup.disposeAsync());
   const dataDir = await mkdtemp(join(tmpdir(), 'gowa-runtime-'));
@@ -75,7 +75,7 @@ async function setup(t: TestContext) {
   const address = http.address();
   assert.ok(address && typeof address === 'object');
   const options = {
-    groupId,
+    groupId: chat,
     self,
     deviceId,
     port: address.port,
@@ -101,7 +101,7 @@ async function setup(t: TestContext) {
     const url = `http://127.0.0.1:${runtime.port}/gowa/webhook`;
     return async (fields: Record<string, unknown> = {}, event = 'message', key = secret) => {
       const payload = {
-        chat_id: groupId,
+        chat_id: chat,
         id: 'ONE',
         timestamp: new Date().toISOString(),
         from: sender,
@@ -364,4 +364,52 @@ test('a reaction that GOWA never answers holds up neither the queue nor the repl
   assert.ok(Date.now() - began < 3000);
   assert.equal(sent.length, 1);
   assert.equal(reactions.length, 1);
+});
+
+test('in a direct chat an untagged message is answered, without a quote while it is the latest', async (t) => {
+  const { start, next, client, sent, reactions } = await setup(t, sender);
+  const post = await start('live');
+  const at = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOString();
+  assert.ok((await post({ mentions: [], timestamp: at(-50) })).ok);
+  const first = await next();
+  assert.equal(first.groupId, sender);
+  assert.ok(first.replyHandle);
+  await t.waitFor(() => assert.deepEqual(reactions, [['ONE', { phone: sender, emoji: '👀' }]]));
+  // A newer message that was deleted does not make the quote worth showing.
+  assert.ok((await post({ id: 'TWO', mentions: [], timestamp: at(-40) })).ok);
+  assert.ok((await next()).replyHandle);
+  assert.ok((await post({ id: 'R', revoked_message_id: 'TWO' }, 'message.revoked')).ok);
+  assert.equal((await next()).kind, 'delete');
+  await client.reply(first.replyHandle, 'Hi!', trace);
+  assert.deepEqual(sent, [{ phone: sender, message: 'Hi!' }]);
+});
+
+test('in a direct chat the newest message is the one sent last, not the one that arrived last', async (t) => {
+  const { start, next, client, sent } = await setup(t, sender);
+  const post = await start('live');
+  const at = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOString();
+  // GOWA downloads a voice note first, so the text sent after it can arrive before it.
+  assert.ok((await post({ id: 'TEXT', mentions: [], timestamp: at(-20) })).ok);
+  assert.ok((await post({ id: 'VOICE', mentions: [], timestamp: at(-30) })).ok);
+  await next();
+  const voice = await next();
+  assert.equal(voice.messageId, 'VOICE');
+  await client.reply(voice.replyHandle!, 'About the voice note', trace);
+  assert.deepEqual(sent, [
+    { phone: sender, message: 'About the voice note', reply_message_id: 'VOICE' },
+  ]);
+});
+
+test('in a direct chat a revoke counts only from the author of the message', async (t) => {
+  const { start, next, client, sent } = await setup(t, sender);
+  const post = await start('live');
+  assert.ok((await post({ mentions: [] })).ok);
+  const { replyHandle } = await next();
+  const revoke = { id: 'REVOKE', revoked_message_id: 'ONE' };
+  assert.ok((await post({ ...revoke, from: self, is_from_me: true }, 'message.revoked')).ok);
+  await client.reply(replyHandle!, 'still here', trace);
+  assert.equal(sent.length, 1);
+  assert.equal((await next()).text, 'still here');
+  assert.ok((await post(revoke, 'message.revoked')).ok);
+  assert.equal((await next()).kind, 'delete');
 });

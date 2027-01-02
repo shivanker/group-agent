@@ -9,7 +9,7 @@ export const group = demo
   ? 'synthetic'
   : z
       .string()
-      .regex(/^\d+(?:-\d+)?@g\.us$/)
+      .regex(/^(?:\d+(?:-\d+)?@g\.us|\d+@s\.whatsapp\.net)$/)
       .max(256)
       .parse(process.env.GROUP_ID);
 export function flag(name: string) {

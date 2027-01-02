@@ -2,9 +2,11 @@ import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import {
   attachmentSchema,
+  chatId,
   eventSchema,
   id,
   isAddressed,
+  isDirectChat,
   type Attachment,
   type ChatEvent,
 } from '../../../src/shared/event.ts';
@@ -80,7 +82,11 @@ function mentioned(p: Fields) {
   return [...result];
 }
 
-function target(event: unknown, p: Fields): [ChatEvent['kind'], unknown] | undefined {
+function target(
+  event: unknown,
+  p: Fields,
+  chats: unknown[],
+): [ChatEvent['kind'], unknown] | undefined {
   switch (event) {
     case 'message':
       if (summaries.some((field) => field in p)) return;
@@ -88,7 +94,7 @@ function target(event: unknown, p: Fields): [ChatEvent['kind'], unknown] | undef
     case 'message.edited':
       return ['edit', p.original_message_id];
     case 'message.revoked':
-      if (p.revoked_chat !== undefined && p.revoked_chat !== p.chat_id) return;
+      if (p.revoked_chat !== undefined && !chats.includes(p.revoked_chat)) return;
       return ['delete', p.revoked_message_id];
     case 'message.deleted':
       return ['delete', p.deleted_message_id];
@@ -112,8 +118,14 @@ export function normalize(
   )
     return;
   const p = input.payload;
-  if (!object(p) || p.chat_id !== groupId || !/^\d+(?:-\d+)?@g\.us$/.test(groupId)) return;
-  const action = target(input.event, p);
+  // A direct chat is named by the other person. One with the account itself is never served.
+  if (!object(p) || p.chat_id !== groupId || !chatId.safeParse(groupId).success) return;
+  if (groupId === self) return;
+  const direct = isDirectChat(groupId);
+  // GOWA copies a revoke's target chat from the stanza unresolved. In a direct chat the sender
+  // names it as they see it: the agent's account, or the other person by number or LID.
+  const chats = [p.chat_id, ...(direct ? [p.chat_lid, self, lid].filter(Boolean) : [])];
+  const action = target(input.event, p, chats);
   const time = timestampSchema.safeParse(p.timestamp).data;
   if (!action || !time) return;
   const [kind, messageId] = action;
@@ -138,6 +150,9 @@ export function normalize(
     !!value && (value === self || (value.endsWith('@lid') && value === lid));
   const fromMe =
     mine(senderId) || mine(alternate) || (localDelete ? p.was_from_me : p.is_from_me) === true;
+  // WhatsApp can put a bot's message in a direct chat. Only the person's LID stays unknown.
+  if (direct && !fromMe && !localDelete && senderId !== groupId && !senderId.endsWith('@lid'))
+    return;
 
   const body = kind === 'message' ? content(p) : undefined;
   const text = body?.text ?? (kind === 'edit' && typeof p.body === 'string' ? p.body : '');
@@ -174,12 +189,14 @@ export function normalize(
   const event = parsed.data;
   if (isAddressed(event) && p.is_from_me === false) event.replyHandle = handle();
   // GOWA omits the target author on revokes. Honor in-group deletions
-  // including admin removals. Edits still require the original author.
+  // including admin removals. Edits still require the original author, and so does a revoke
+  // in a direct chat, which has no admins.
+  const own = kind === 'edit' || (direct && input.event === 'message.revoked');
   return {
     event,
     media: body?.media,
     participant: senderId,
     alternate,
-    targetAuthor: kind === 'edit' ? senderId : undefined,
+    targetAuthor: own ? senderId : undefined,
   };
 }
