@@ -15,7 +15,8 @@ type Options = {
 // Shows 👀 on a message while the agent works on its reply. Whether it belongs there follows from
 // the message itself: its reply handle is unspent and can still be used. So a sent reply, an edit,
 // a deletion or a restart needs only another look. Nothing waits for a reaction or hears of a
-// failed one.
+// failed one. A line or question from a voice call (an ID that starts with voice-) has no WhatsApp
+// message to react to.
 export function reactions(db: DatabaseSync, { send, ready, now = Date.now }: Options) {
   const pending = new Map<string, Promise<void>>();
   let stopped = false;
@@ -79,7 +80,8 @@ export function reactions(db: DatabaseSync, { send, ready, now = Date.now }: Opt
       const row = db
         .prepare(
           on
-            ? `INSERT INTO reactions(id,handle) SELECT id,reply FROM current WHERE reply=?
+            ? `INSERT INTO reactions(id,handle) SELECT id,reply FROM current
+              WHERE reply=? AND substr(id,1,6)!='voice-'
               ON CONFLICT(id) DO UPDATE SET wanted=1 RETURNING id`
             : 'UPDATE reactions SET wanted=0 WHERE handle=? RETURNING id',
         )
