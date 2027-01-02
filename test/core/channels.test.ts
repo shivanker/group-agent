@@ -189,6 +189,14 @@ test('a reply can ask for one call, which names no number, and hears how it went
   assert.deepEqual(g.replies, ['Ringing you now.']);
 });
 
+test('a reason that the wording lengthens still fits the router’s 300 characters', async (t) => {
+  const g = chat(t);
+  await g.ask('@123456789 ring me', callMe('x'.repeat(290) + ' [u1] [u1]'), say('Ringing.'));
+  assert.equal(g.calls.length, 1);
+  assert.equal(g.calls[0]!.reason.length, 300);
+  assert.match(g.calls[0]!.reason, /^x{290} \[link\] \[…$/);
+});
+
 test('a job that runs again after asking for a call never asks again', async (t) => {
   const g = chat(t);
   await g.ask('@123456789 ring me', callMe(), new RpcError(503));

@@ -1320,9 +1320,13 @@ export async function answer(
             data = { error: 'Already asked for a call for this message.' };
             break;
           }
-          const reason = redactKnown(dropRefs(visibleText(choice.reason)))
-            .replace(memberLabel, someone)
-            .replace(/\[u\d+\]/g, '[link]');
+          // The router takes 300 characters at most, and "[link]" is longer than "[u1]".
+          const reason = clip(
+            redactKnown(dropRefs(visibleText(choice.reason)))
+              .replace(memberLabel, someone)
+              .replace(/\[u\d+\]/g, '[link]'),
+            300,
+          );
           const answered = await clock
             .lookup(() => adapter!.callMe!(event.messageId, reason, trace))
             .catch((error): CallAnswer | undefined => {
